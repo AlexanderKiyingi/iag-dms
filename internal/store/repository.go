@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	platformdb "github.com/alvor-technologies/iag-platform-go/db"
 )
 
 // Repository persists DMS data in Postgres when pool is set; otherwise in-memory (local UI dev).
@@ -12,12 +14,16 @@ type Repository struct {
 	mem  *memoryState
 	// sec is built lazily by secondary(); see secondary.go.
 	sec *Secondary
+	// apiAudit batches dms_api_audit rows; nil in memory mode. See audit.go.
+	apiAudit *platformdb.BatchWriter
 }
 
 func New(pool *pgxpool.Pool) *Repository {
 	r := &Repository{pool: pool}
 	if pool == nil {
 		r.mem = newMemoryState()
+	} else {
+		r.apiAudit = newAPIAuditWriter(pool)
 	}
 	return r
 }

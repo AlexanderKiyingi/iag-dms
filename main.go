@@ -230,6 +230,9 @@ func main() {
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelShutdown()
 	_ = srv.Shutdown(shutdownCtx)
+	// After the server drains (no more requests to audit), before the
+	// deferred pool.Close.
+	_ = repo.Close(shutdownCtx)
 	cancelApp()
 }
 

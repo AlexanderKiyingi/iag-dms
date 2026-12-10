@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	platformdb "github.com/alvor-technologies/iag-platform-go/db"
 
@@ -170,12 +172,23 @@ func (r *Repository) GetAudit(ctx context.Context, id string) (models.AuditEntry
 	return r.mem.getAudit(id)
 }
 
+// LogAPIRequest records one API request. In Postgres mode it only queues the
+// row (see newAPIAuditWriter): it never blocks and never fails the request.
 func (r *Repository) LogAPIRequest(ctx context.Context, method, path string, statusCode int, userName string, durationMs int, clientIP string) error {
 	if r.pool != nil {
 		return r.pgLogAPIRequest(ctx, method, path, statusCode, userName, durationMs, clientIP)
 	}
 	r.mem.logAPIRequest(method, path, statusCode, userName, durationMs, clientIP)
 	return nil
+}
+
+// Close flushes queued dms_api_audit rows. Call it after the HTTP server has
+// drained and before the pool closes. A no-op in memory mode.
+func (r *Repository) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	return r.apiAudit.Close(ctx)
 }
 
 func (r *Repository) ListAPIAuditLogs(ctx context.Context, limit int) ([]map[string]any, int, error) {
@@ -318,11 +331,31 @@ func (r *Repository) pgGetAudit(ctx context.Context, id string) (models.AuditEnt
 	return e, err
 }
 
-func (r *Repository) pgLogAPIRequest(ctx context.Context, method, path string, statusCode int, userName string, durationMs int, clientIP string) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO dms_api_audit (method, path, status_code, user_name, duration_ms, client_ip)
-		VALUES ($1,$2,$3,$4,$5,$6)`, method, path, statusCode, userName, durationMs, clientIP)
-	return err
+var apiAuditColumns = []string{"logged_at", "method", "path", "status_code", "user_name", "duration_ms", "client_ip"}
+
+// newAPIAuditWriter batches dms_api_audit writes.
+//
+// The middleware records a row for every request, GETs included, and an
+// INSERT per request made every read a commit on the primary (and put that
+// commit on the request path). LogAPIRequest now queues the row and a
+// BatchWriter COPYs the queue once a second, so a read replica can take read
+// traffic without the primary still paying a write per read. Up to one second
+// of rows is lost if the process dies without Close; the table is operational
+// monitoring, not a security ledger. Reads stay on the primary pool because
+// the monitoring screens expect to see recent rows.
+func newAPIAuditWriter(pool *pgxpool.Pool) *platformdb.BatchWriter {
+	return platformdb.NewBatchWriter(pool, platformdb.BatchConfig{
+		Table:   pgx.Identifier{"dms_api_audit"},
+		Columns: apiAuditColumns,
+		OnError: func(err error, rows int) {
+			slog.Warn("api audit batch lost", "table", "dms_api_audit", "rows", rows, "err", err)
+		},
+	})
+}
+
+func (r *Repository) pgLogAPIRequest(_ context.Context, method, path string, statusCode int, userName string, durationMs int, clientIP string) error {
+	r.apiAudit.Add(time.Now().UTC(), method, path, int32(statusCode), userName, int32(durationMs), clientIP)
+	return nil
 }
 
 func (r *Repository) pgListAPIAuditLogs(ctx context.Context, limit int) ([]map[string]any, int, error) {
