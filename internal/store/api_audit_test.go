@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	dmsdb "github.com/iag/dms/backend/db"
 	"github.com/iag/dms/backend/internal/db"
+	"github.com/iag/dms/backend/internal/migrate"
 )
 
 // Rows queued by LogAPIRequest reach dms_api_audit by Close at the latest,
@@ -28,6 +30,17 @@ func TestLogAPIRequestIsBatchedAndFlushedOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	// CI hands over an empty database; migrate.Up is idempotent and locked.
+	// TestChecksumHealLive (internal/migrate, possibly running in parallel on
+	// the same database) plants a bogus ledger checksum, which makes a later
+	// Up refuse. That is fine as long as the table this test needs exists.
+	if _, err := migrate.Up(ctx, pool, dmsdb.Migrations()); err != nil {
+		var exists bool
+		_ = pool.QueryRow(ctx, `SELECT to_regclass('dms_api_audit') IS NOT NULL`).Scan(&exists)
+		if !exists {
+			t.Fatalf("migrate: %v", err)
+		}
+	}
 
 	marker := "/__audit_batch_probe/" + time.Now().Format("150405.000000")
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM dms_api_audit WHERE path = $1`, marker) })
