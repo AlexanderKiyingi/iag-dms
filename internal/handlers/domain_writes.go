@@ -54,6 +54,55 @@ func (h *API) DeleteJourneyAssignment(c *gin.Context) {
 	h.deleteEntity(c, "journey", h.Repo.DeleteJourneyAssignment)
 }
 
+// ---- Beats -----------------------------------------------------------------
+
+// beatErr: 400 for a bad value, 409 for a beat still in use, 404 missing.
+func beatErr(c *gin.Context, err error, failMsg string) {
+	secondaryErr(c, err, failMsg)
+}
+
+func (h *API) CreateBeat(c *gin.Context) {
+	var in store.BeatInput
+	if err := bindJSONCoerced(c, &in); err != nil {
+		badRequest(c, "invalid body")
+		return
+	}
+	b, err := h.Repo.CreateBeat(in)
+	if err != nil {
+		beatErr(c, err, "create failed")
+		return
+	}
+	h.publish(c, "dms.beat.created", gin.H{"id": b.ID, "name": b.Name})
+	h.recordAudit(c, "CreateBeat", store.AuditDetail("beat", b.ID, "created"))
+	c.JSON(http.StatusCreated, b)
+}
+
+func (h *API) PatchBeat(c *gin.Context) {
+	var in store.BeatInput
+	if err := bindJSONCoerced(c, &in); err != nil {
+		badRequest(c, "invalid body")
+		return
+	}
+	b, err := h.Repo.UpdateBeat(c.Param("id"), in)
+	if err != nil {
+		beatErr(c, err, "update failed")
+		return
+	}
+	h.recordAudit(c, "PatchBeat", store.AuditDetail("beat", b.ID, "updated"))
+	c.JSON(http.StatusOK, b)
+}
+
+func (h *API) DeleteBeat(c *gin.Context) {
+	id := c.Param("id")
+	if err := h.Repo.DeleteBeat(id); err != nil {
+		beatErr(c, err, "delete failed")
+		return
+	}
+	h.publish(c, "dms.beat.deleted", gin.H{"id": id})
+	h.recordAudit(c, "Delete beat", store.AuditDetail("beat", id, "deleted"))
+	c.Status(http.StatusNoContent)
+}
+
 // ---- Field reps ------------------------------------------------------------
 
 func (h *API) CreateRep(c *gin.Context) {
