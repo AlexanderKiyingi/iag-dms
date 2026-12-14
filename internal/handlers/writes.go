@@ -249,6 +249,10 @@ func writeStoreErr(c *gin.Context, err error, failMsg string) {
 		notFound(c)
 		return
 	}
+	if errors.Is(err, store.ErrConflict) {
+		conflict(c, strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": "))
+		return
+	}
 	apierr.JSONStatus(c, http.StatusInternalServerError, failMsg)
 }
 
