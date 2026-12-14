@@ -115,9 +115,29 @@ func (h *API) CreateDispatch(c *gin.Context) {
 		return
 	}
 	d := h.Repo.CreateDispatch(in)
-	h.publish(c, "dms.dispatch.created", gin.H{"id": d.ID, "truckId": d.TruckID})
+	h.publish(c, "dms.dispatch.created", dispatchCreatedPayload(d))
 	h.recordAudit(c, "CreateDispatch", store.AuditDetail("dispatch", d.ID, "created"))
 	c.JSON(http.StatusCreated, d)
+}
+
+// dispatchCreatedPayload is the dms.dispatch.created body. Warehouse confirms
+// the open pick list of each order in order_refs (its consumer reads
+// dispatch_id + order_refs); id and truckId stay for anything reading the old
+// shape, which carried no orders, so no dispatch ever reached warehouse.
+func dispatchCreatedPayload(d models.Dispatch) gin.H {
+	refs := d.OrderIDs
+	if refs == nil {
+		refs = []string{}
+	}
+	return gin.H{
+		"id":          d.ID,
+		"truckId":     d.TruckID,
+		"dispatch_id": d.ID,
+		"truck_id":    d.TruckID,
+		"driver":      d.Driver,
+		"eta":         d.ETA,
+		"order_refs":  refs,
+	}
 }
 
 // ---- Generic patches -------------------------------------------------------
