@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -173,8 +174,98 @@ func (r *Repository) pgDelete(ctx context.Context, table, id string) error {
 	return nil
 }
 
+// outletHistory lists every table whose rows record trade or field work at an
+// outlet. The first five hold a foreign key (a delete would fail with a raw
+// constraint error); the secondary-sales tables hold outlet_id as plain text
+// and would be silently orphaned.
+var outletHistory = []struct{ table, label string }{
+	{"dms_orders", "order"},
+	{"dms_check_ins", "check-in"},
+	{"dms_visit_reports", "visit report"},
+	{"dms_claims", "claim"},
+	{"dms_execution_tasks", "execution task"},
+	{"dms_secondary_invoices", "secondary invoice"},
+	{"dms_collections", "collection"},
+	{"dms_outlet_returns", "return"},
+	{"dms_damage_claims", "damage claim"},
+}
+
+// pgDeleteOutlet removes an outlet only when nothing has happened at it and
+// CRM does not point at it (crm_ref). Otherwise it refuses with ErrConflict
+// and says to set the outlet inactive: shared records are deactivated, not
+// deleted, once they are used. The row lock keeps a new order from landing
+// between the check and the delete.
 func (r *Repository) pgDeleteOutlet(ctx context.Context, id string) error {
-	return r.pgDelete(ctx, "dms_outlets", id)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var crmRef string
+	err = tx.QueryRow(ctx,
+		`SELECT COALESCE(crm_ref, '') FROM dms_outlets WHERE id=$1 FOR UPDATE`, id).Scan(&crmRef)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var used []string
+	for _, h := range outletHistory {
+		var n int
+		if err := tx.QueryRow(ctx,
+			fmt.Sprintf(`SELECT count(*) FROM %s WHERE outlet_id=$1`, h.table), id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			used = append(used, countNoun(n, h.label))
+		}
+	}
+	if reason := outletDeleteRefusal(used, strings.TrimSpace(crmRef) != ""); reason != "" {
+		return conflictf("%s", reason)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM dms_beat_outlets WHERE outlet_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM dms_outlets WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func countNoun(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// outletDeleteRefusal words why an outlet cannot be deleted, or returns ""
+// when it can.
+func outletDeleteRefusal(used []string, crmLinked bool) string {
+	if len(used) == 0 && !crmLinked {
+		return ""
+	}
+	var what string
+	switch {
+	case len(used) > 0 && crmLinked:
+		what = "has " + joinAnd(used) + " and is linked to a CRM customer"
+	case crmLinked:
+		what = "is linked to a CRM customer"
+	default:
+		what = "has " + joinAnd(used)
+	}
+	return "This outlet " + what + "; set its status to inactive instead of deleting it"
+}
+
+func joinAnd(parts []string) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 func (r *Repository) pgDeleteOrder(ctx context.Context, id string) error {

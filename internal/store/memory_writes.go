@@ -111,6 +111,16 @@ func (m *memoryState) createDispatch(in models.DispatchInput) models.Dispatch {
 
 // ---- Generic deletes -------------------------------------------------------
 
+func countWhere[T any](items []T, match func(T) bool) int {
+	n := 0
+	for _, it := range items {
+		if match(it) {
+			n++
+		}
+	}
+	return n
+}
+
 // deleteByID removes the first element whose .ID == id from the slice pointed to
 // by *slice, returning ErrNotFound if absent.
 func deleteByID[T any](slice *[]T, id string, idOf func(T) string) error {
@@ -126,6 +136,24 @@ func deleteByID[T any](slice *[]T, id string, idOf func(T) string) error {
 func (m *memoryState) deleteOutlet(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var used []string
+	for _, c := range []struct {
+		n     int
+		label string
+	}{
+		{countWhere(m.orders, func(o models.Order) bool { return o.OutletID == id }), "order"},
+		{countWhere(m.checkIns, func(o models.CheckIn) bool { return o.OutletID == id }), "check-in"},
+		{countWhere(m.visits, func(o models.VisitReport) bool { return o.OutletID == id }), "visit report"},
+		{countWhere(m.claims, func(o models.Claim) bool { return o.OutletID == id }), "claim"},
+		{countWhere(m.execution, func(o models.ExecutionTask) bool { return o.OutletID == id }), "execution task"},
+	} {
+		if c.n > 0 {
+			used = append(used, countNoun(c.n, c.label))
+		}
+	}
+	if reason := outletDeleteRefusal(used, false); reason != "" {
+		return conflictf("%s", reason)
+	}
 	return deleteByID(&m.outlets, id, func(o models.Outlet) string { return o.ID })
 }
 
