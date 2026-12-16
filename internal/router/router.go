@@ -112,6 +112,10 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/routes/stats", auth.RequirePerm("dms.view_overview"), api.RoutesStats)
 	v1.GET("/beats", auth.RequirePerm("dms.view_overview"), api.ListBeats)
 	v1.GET("/beats/:id", auth.RequirePerm("dms.view_overview"), api.GetBeat)
+	// Beats group outlets into routes, so writing them is an outlet permission.
+	v1.POST("/beats", auth.RequirePerm("dms.manage_outlets"), api.CreateBeat)
+	v1.PATCH("/beats/:id", auth.RequirePerm("dms.manage_outlets"), api.PatchBeat)
+	v1.DELETE("/beats/:id", auth.RequirePerm("dms.manage_outlets"), api.DeleteBeat)
 
 	v1.GET("/field/reps", auth.RequirePerm("dms.field_checkin"), api.ListReps)
 	v1.POST("/field/reps", auth.RequirePerm("dms.field_checkin"), api.CreateRep)
