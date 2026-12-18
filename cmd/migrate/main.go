@@ -12,6 +12,10 @@
 // boot does with AUTO_MIGRATE=true - the same versions, the same checksums, the
 // same dms.schema_migrations rows.
 //
+// The image runs it on every boot, before the API starts
+// (scripts/docker-entrypoint.sh), the way MES does: a deploy that carries a new
+// migration applies it first, so the code never runs ahead of the schema.
+//
 // Usage:
 //
 //	DATABASE_URL=postgres://... go run ./cmd/migrate

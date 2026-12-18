@@ -31,7 +31,8 @@ ARG VERSION=dev
 # meta-repo-only `replace => ../../../shared/platform-go`. That path does not
 # exist inside the build container, so re-apply the vendored replace before build.
 RUN go mod edit -replace=github.com/alvor-technologies/iag-platform-go=${PLATFORM_GO_DEP} \
-    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms .
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms . \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms-migrate ./cmd/migrate
 
 FROM base AS build-monorepo
 COPY --from=platform-go-copy ${PLATFORM_GO_DEP} ${PLATFORM_GO_DEP}
@@ -41,12 +42,16 @@ RUN go mod edit -replace=github.com/alvor-technologies/iag-platform-go=${PLATFOR
     && go mod download
 COPY services/operations/dms/ .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms . \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /dms-migrate ./cmd/migrate
 
 FROM alpine:3.21 AS monorepo
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=build-monorepo /dms /app/dms
+COPY --from=build-monorepo /dms-migrate /app/migrate
+COPY services/operations/dms/scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 ENV PORT=4010 \
     GIN_MODE=release \
     LOG_FORMAT=json \
@@ -56,12 +61,15 @@ EXPOSE 4010
 HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
   CMD wget -q -O /dev/null http://127.0.0.1:4010/ready || exit 1
 USER nobody
-ENTRYPOINT ["/app/dms"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 
 FROM alpine:3.21 AS standalone
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=build-standalone /dms /app/dms
+COPY --from=build-standalone /dms-migrate /app/migrate
+COPY scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 ENV PORT=4010 \
     GIN_MODE=release \
     LOG_FORMAT=json \
@@ -71,4 +79,4 @@ EXPOSE 4010
 HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
   CMD wget -q -O /dev/null http://127.0.0.1:4010/ready || exit 1
 USER nobody
-ENTRYPOINT ["/app/dms"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]

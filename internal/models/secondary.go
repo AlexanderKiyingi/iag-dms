@@ -27,6 +27,7 @@ type VanLoad struct {
 	SourcePickListID     string         `json:"sourcePickListId,omitempty"`
 	SourcePackSessionID  string         `json:"sourcePackSessionId,omitempty"`
 	SourceOrderRef       string         `json:"sourceOrderRef,omitempty"`
+	FleetTripRef         string         `json:"fleetTripRef,omitempty"` // Fleet trip booked for the pool van (its id); never shown
 	SaleKind             string         `json:"saleKind"`     // always "primary"
 	PostingClass         string         `json:"postingClass"` // always "internal-transfer"
 	Status               string         `json:"status"`       // loaded | in_transit | returned
@@ -52,6 +53,11 @@ type VanLoadLine struct {
 
 func (v VanLoad) DocID() string                     { return v.ID }
 func (v VanLoad) DocKeys() (string, string, string) { return v.Status, "", v.VehicleID }
+
+// DocExtraKeys lists the van-load columns beyond the three shared keys.
+func (v VanLoad) DocExtraKeys() map[string]string {
+	return map[string]string{"fleet_trip_ref": v.FleetTripRef}
+}
 
 // SecondaryInvoiceLine is one SKU on a multi-item secondary invoice.
 // Prefer Lines for multi-SKU invoices; header ItemID/Quantity/UnitPriceUGX

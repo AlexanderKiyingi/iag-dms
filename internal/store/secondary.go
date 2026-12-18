@@ -79,12 +79,28 @@ func (r *Repository) GetVanLoad(id string) (models.VanLoad, error) {
 	return r.secondary().vanLoads.get(r.bg(), id)
 }
 
+// VanLoadTripFilter narrows a van-load list to the load holding one Fleet
+// trip (exact match on fleet_trip_ref). An empty ref leaves the filter as is.
+func VanLoadTripFilter(f DocFilter, fleetTripRef string) DocFilter {
+	if ref := strings.TrimSpace(fleetTripRef); ref != "" {
+		f.Extra = map[string]string{"fleet_trip_ref": ref}
+	}
+	return f
+}
+
+// maxFleetTripRef bounds the Fleet trip reference a van load keeps.
+const maxFleetTripRef = 64
+
 // normaliseVanLoad applies FEFO: batches are ordered nearest-expiry first and
 // the headline batch/expiry is the first one when the caller left it blank.
 // Multi-SKU loads use Lines; headline ItemID/Quantity roll up from them.
 func normaliseVanLoad(v *models.VanLoad) error {
 	v.SaleKind = "primary"
 	v.PostingClass = "internal-transfer"
+	v.FleetTripRef = strings.TrimSpace(v.FleetTripRef)
+	if len(v.FleetTripRef) > maxFleetTripRef {
+		return invalid("the Fleet trip reference is longer than %d characters", maxFleetTripRef)
+	}
 	if v.Status == "" {
 		v.Status = "loaded"
 	}
@@ -164,7 +180,11 @@ func (r *Repository) CreateVanLoad(in models.VanLoad) (models.VanLoad, error) {
 	return in, s.vanLoads.insert(ctx, in)
 }
 
-func (r *Repository) UpdateVanLoad(id string, in models.VanLoad) (models.VanLoad, error) {
+// UpdateVanLoad replaces a van load with the body sent. The Fleet trip
+// reference is the exception: when the body did not carry it (tripRefSent
+// false) the stored one is kept, so an ordinary edit never drops the trip;
+// sending it empty clears it.
+func (r *Repository) UpdateVanLoad(id string, in models.VanLoad, tripRefSent bool) (models.VanLoad, error) {
 	ctx := r.bg()
 	s := r.secondary()
 	cur, err := s.vanLoads.get(ctx, id)
@@ -172,6 +192,9 @@ func (r *Repository) UpdateVanLoad(id string, in models.VanLoad) (models.VanLoad
 		return cur, err
 	}
 	in.ID, in.CreatedAt, in.UpdatedAt = cur.ID, cur.CreatedAt, now()
+	if !tripRefSent {
+		in.FleetTripRef = cur.FleetTripRef
+	}
 	if err := normaliseVanLoad(&in); err != nil {
 		return cur, err
 	}

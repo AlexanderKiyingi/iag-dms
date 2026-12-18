@@ -71,6 +71,6 @@ const outlets = await dmsApi.outlets(accessToken, { limit: 20 });
 
 ## Production
 
-Use [`config/.env.production.example`](config/.env.production.example): explicit `ALLOWED_ORIGINS` (no `*`), `AUTO_MIGRATE=false`, `SEED_ON_EMPTY=false`, and `SERVICE_CLIENT_SECRET` from your secret store. Run DB migrations out of band. Traces export via `OTEL_EXPORTER_OTLP_ENDPOINT`.
+Use [`config/.env.production.example`](config/.env.production.example): explicit `ALLOWED_ORIGINS` (no `*`), `AUTO_MIGRATE=false`, `SEED_ON_EMPTY=false`, and `SERVICE_CLIENT_SECRET` from your secret store. The image applies pending migrations on every boot before the API starts (`scripts/docker-entrypoint.sh` runs `cmd/migrate`, as MES does), so a deploy carrying a migration needs no manual step. A Railway custom start command must stay empty (or call the entrypoint), or the migrate step is skipped. Traces export via `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 Registry: [`subrepos.json`](../../../subrepos.json) · Dev port: **4010** (gateway: `/api/v1/dms`)
