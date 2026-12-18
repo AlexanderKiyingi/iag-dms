@@ -5,16 +5,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
-// ApplyCommercialEvent updates DMS state from an iag.commercial envelope.
-func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventType string, raw json.RawMessage) error {
+// ApplyCommercialEvent updates DMS state from an iag.commercial envelope and
+// reports whether anything changed, so the consumer audits only real changes:
+// CRM re-announces outlet links on a relink, and repeats must stay quiet.
+func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventType string, raw json.RawMessage) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
 	var data map[string]any
 	if len(raw) > 0 {
@@ -22,51 +26,81 @@ func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventTyp
 	}
 	switch eventType {
 	case "crm.deal.won":
-		return r.applyCRMDealWon(ctx, eventID, data)
+		return true, r.applyCRMDealWon(ctx, eventID, data)
 	case "crm.lead.converted":
-		return r.applyCRMLeadConverted(ctx, eventID, data)
+		return true, r.applyCRMLeadConverted(ctx, eventID, data)
 	case "crm.outlet.synced":
 		return r.applyCRMOutletSynced(ctx, eventID, data)
 	default:
-		return nil
+		return false, nil
 	}
 }
 
 func (r *Repository) applyCRMDealWon(ctx context.Context, eventID string, data map[string]any) error {
 	dealID := stringField(data, "deal_id", "dealId", "id")
 	account := stringField(data, "account", "account_name", "accountName")
-	amount := stringField(data, "amount", "value")
-	detail := fmt.Sprintf("Deal won · %s · %s", account, amount)
-	if dealID != "" {
-		detail = fmt.Sprintf("Deal %s won · %s · %s", dealID, account, amount)
+	amount := strings.TrimSpace(stringField(data, "amount", "value") + " " + stringField(data, "currency"))
+	// The hint is shown on the signals board: name the deal by its number
+	// (DL-0001), never by the CRM's database id.
+	detail := joinHint("Deal won", account, amount)
+	if ref := stringField(data, "deal_ref", "dealRef"); ref != "" {
+		detail = joinHint("Deal "+ref+" won", account, amount)
 	}
 	return r.insertCommercialSignal(ctx, eventID, "commercial", dealID, account, "deal.won", "high", detail)
 }
 
 func (r *Repository) applyCRMLeadConverted(ctx context.Context, eventID string, data map[string]any) error {
 	leadID := stringField(data, "lead_id", "leadId", "id")
-	name := stringField(data, "name", "company")
-	detail := fmt.Sprintf("Lead converted · %s — assign beat coverage", name)
+	name := stringField(data, "name", "company", "account")
+	label := name
+	if label == "" {
+		label = stringField(data, "deal_ref", "dealRef")
+	}
+	detail := "Lead converted — assign beat coverage"
+	if label != "" {
+		detail = fmt.Sprintf("Lead converted · %s — assign beat coverage", label)
+	}
 	return r.insertCommercialSignal(ctx, eventID, "commercial", leadID, name, "lead.converted", "medium", detail)
 }
 
-func (r *Repository) applyCRMOutletSynced(ctx context.Context, eventID string, data map[string]any) error {
-	crmRef := stringField(data, "crm_account_id", "account_id", "accountId", "crm_ref", "crmRef")
+// applyCRMOutletSynced records which CRM outlet record stands for a DMS
+// outlet. CRM announces new outlets, and every outlet on a relink, so only a
+// change to crm_ref writes anything or raises a signal; a repeat is a no-op.
+func (r *Repository) applyCRMOutletSynced(ctx context.Context, eventID string, data map[string]any) (bool, error) {
+	// crm_ref is the CRM outlet record. Older CRM payloads only had the
+	// account id, which is still accepted.
+	crmRef := stringField(data, "crm_ref", "crmRef", "crm_outlet_id", "crm_account_id", "account_id", "accountId")
 	dmsRef := stringField(data, "dms_ref", "dmsRef", "outlet_id", "outletId", "id")
-	name := stringField(data, "name", "outlet_name", "outletName")
-	if dmsRef != "" && crmRef != "" {
-		_, err := r.pool.Exec(ctx, `
-			UPDATE dms_outlets SET crm_ref = $2 WHERE id = $1 OR crm_ref = $2
-		`, dmsRef, crmRef)
-		if err != nil {
-			return err
+	if dmsRef == "" || crmRef == "" {
+		return false, nil
+	}
+	var name string
+	err := r.pool.QueryRow(ctx, `
+		UPDATE dms_outlets SET crm_ref = $2
+		WHERE id = $1 AND crm_ref IS DISTINCT FROM $2
+		RETURNING name
+	`, dmsRef, crmRef).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // unknown outlet, or already linked to this CRM record
+	}
+	if err != nil {
+		return false, err
+	}
+	if name == "" {
+		name = stringField(data, "name", "outlet_name", "outletName")
+	}
+	detail := fmt.Sprintf("Outlet %s linked to its CRM record", name)
+	return true, r.insertCommercialSignal(ctx, eventID, "bridge", dmsRef, name, "outlet.synced", "medium", detail)
+}
+
+func joinHint(head string, parts ...string) string {
+	out := head
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out += " · " + p
 		}
 	}
-	detail := fmt.Sprintf("CRM outlet synced · %s", name)
-	if crmRef != "" {
-		detail = fmt.Sprintf("CRM account %s linked to DMS %s", crmRef, dmsRef)
-	}
-	return r.insertCommercialSignal(ctx, eventID, "bridge", dmsRef, name, "outlet.synced", "medium", detail)
+	return out
 }
 
 // signalID derives a stable id from the event that produced the signal.
