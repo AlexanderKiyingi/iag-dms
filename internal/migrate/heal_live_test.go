@@ -2,28 +2,19 @@ package migrate
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/iag/dms/backend/db"
 )
 
 const oldForecastChecksum = "c23c47ebca091f5a31a8cb3c88a31625e5d1a5a4c789095f1d2935ea7fb79aee"
 
+// Runs in a scratch database of its own (see scratchDB): it leaves a bogus
+// checksum in the ledger on purpose, which must not reach the shared one.
 func TestChecksumHealLive(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
+	pool := scratchDB(t)
 
 	if _, err := Up(ctx, pool, db.Migrations()); err != nil {
 		t.Fatalf("initial Up: %v", err)
@@ -55,7 +46,7 @@ func TestChecksumHealLive(t *testing.T) {
 		`UPDATE dms.schema_migrations SET checksum='deadbeef' WHERE version='0002_forecast_points'`); err != nil {
 		t.Fatalf("stamp bogus checksum: %v", err)
 	}
-	_, err = Up(ctx, pool, db.Migrations())
+	_, err := Up(ctx, pool, db.Migrations())
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("unrecognised drift must still fail, got: %v", err)
 	}
