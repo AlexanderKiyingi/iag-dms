@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -36,6 +39,23 @@ func secondaryErr(c *gin.Context, err error, failMsg string) {
 	}
 }
 
+// bodyHasKey reports whether the JSON body names a top-level key, leaving the
+// body in place for the bind that follows. A body that is not a JSON object
+// reports false; the bind then rejects it.
+func bodyHasKey(c *gin.Context, key string) bool {
+	raw, err := c.GetRawData()
+	if err != nil {
+		return false
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	_, ok := m[key]
+	return ok
+}
+
 func bindDoc[T any](c *gin.Context) (T, bool) {
 	var in T
 	if err := bindJSONCoerced(c, &in); err != nil {
@@ -48,7 +68,7 @@ func bindDoc[T any](c *gin.Context) (T, bool) {
 // ---- van loads --------------------------------------------------------------
 
 func (h *API) ListVanLoads(c *gin.Context) {
-	items, total := h.Repo.ListVanLoads(docFilter(c))
+	items, total := h.Repo.ListVanLoads(store.VanLoadTripFilter(docFilter(c), c.Query("fleet_trip_ref")))
 	paginated(c, items, total)
 }
 
@@ -77,11 +97,12 @@ func (h *API) CreateVanLoad(c *gin.Context) {
 }
 
 func (h *API) UpdateVanLoad(c *gin.Context) {
+	tripRefSent := bodyHasKey(c, "fleetTripRef")
 	in, ok := bindDoc[models.VanLoad](c)
 	if !ok {
 		return
 	}
-	v, err := h.Repo.UpdateVanLoad(c.Param("id"), in)
+	v, err := h.Repo.UpdateVanLoad(c.Param("id"), in, tripRefSent)
 	if err != nil {
 		secondaryErr(c, err, "update failed")
 		return

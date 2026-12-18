@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,13 +18,58 @@ type doc interface {
 	DocKeys() (status, outletID, refID string)
 }
 
-// DocFilter is the query surface a typed-document list supports.
+// docExtra is a document whose table carries key columns beyond the shared
+// three (column name → value). Insert and update write them; a list can
+// filter on them through DocFilter.Extra.
+type docExtra interface {
+	DocExtraKeys() map[string]string
+}
+
+// DocFilter is the query surface a typed-document list supports. Extra is an
+// exact-match filter on a document's extra key columns (column → value); the
+// column names come from code, never from the request.
 type DocFilter struct {
 	Status   string
 	OutletID string
 	RefID    string
+	Extra    map[string]string
 	Limit    int
 	Offset   int
+}
+
+// extraKeys is a row's extra key columns, sorted by name so the SQL is stable.
+func extraKeys(row any) ([]string, []string) {
+	x, ok := row.(docExtra)
+	if !ok {
+		return nil, nil
+	}
+	m := x.DocExtraKeys()
+	cols := make([]string, 0, len(m))
+	for c := range m {
+		cols = append(cols, c)
+	}
+	sort.Strings(cols)
+	vals := make([]string, len(cols))
+	for i, c := range cols {
+		vals[i] = m[c]
+	}
+	return cols, vals
+}
+
+// matchesExtra reports whether a row's extra key columns equal every
+// non-empty value in the filter. A row without extra keys matches only an
+// empty filter.
+func matchesExtra(row any, want map[string]string) bool {
+	var have map[string]string
+	if x, ok := row.(docExtra); ok {
+		have = x.DocExtraKeys()
+	}
+	for c, v := range want {
+		if v != "" && have[c] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // docTable persists one document type. With a pool it is a Postgres table of
@@ -57,14 +103,30 @@ func (d *docTable[T]) list(ctx context.Context, f DocFilter) ([]T, int) {
 			if (f.Status != "" && status != f.Status) || (f.OutletID != "" && outlet != f.OutletID) || (f.RefID != "" && ref != f.RefID) {
 				continue
 			}
+			if !matchesExtra(row, f.Extra) {
+				continue
+			}
 			all = append(all, row)
 		}
 		return paginate(all, ListOpts{Limit: f.Limit, Offset: f.Offset})
 	}
+	where := `($1 = '' OR status = $1) AND ($2 = '' OR outlet_id = $2) AND ($3 = '' OR ref_id = $3)`
+	args := []any{f.Status, f.OutletID, f.RefID}
+	extraCols := make([]string, 0, len(f.Extra))
+	for c, v := range f.Extra {
+		if v != "" {
+			extraCols = append(extraCols, c)
+		}
+	}
+	sort.Strings(extraCols)
+	for _, c := range extraCols {
+		args = append(args, f.Extra[c])
+		where += fmt.Sprintf(" AND %s = $%d", c, len(args))
+	}
 	rows, err := d.pool.Query(ctx, fmt.Sprintf(`
 		SELECT doc FROM %s
-		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR outlet_id = $2) AND ($3 = '' OR ref_id = $3)
-		ORDER BY created_at DESC, id DESC`, d.table), f.Status, f.OutletID, f.RefID)
+		WHERE %s
+		ORDER BY created_at DESC, id DESC`, d.table, where), args...)
 	if err != nil {
 		return nil, 0
 	}
@@ -118,9 +180,17 @@ func (d *docTable[T]) insert(ctx context.Context, row T) error {
 	if err != nil {
 		return err
 	}
+	cols := "id, status, outlet_id, ref_id, doc"
+	marks := "$1,$2,$3,$4,$5"
+	args := []any{row.DocID(), status, outlet, ref, raw}
+	xc, xv := extraKeys(row)
+	for i, c := range xc {
+		args = append(args, xv[i])
+		cols += ", " + c
+		marks += fmt.Sprintf(",$%d", len(args))
+	}
 	_, err = d.pool.Exec(ctx, fmt.Sprintf(`
-		INSERT INTO %s (id, status, outlet_id, ref_id, doc) VALUES ($1,$2,$3,$4,$5)`, d.table),
-		row.DocID(), status, outlet, ref, raw)
+		INSERT INTO %s (%s) VALUES (%s)`, d.table, cols, marks), args...)
 	return err
 }
 
@@ -139,9 +209,15 @@ func (d *docTable[T]) update(ctx context.Context, row T) error {
 	if err != nil {
 		return err
 	}
+	set := []string{"status=$2", "outlet_id=$3", "ref_id=$4", "doc=$5"}
+	args := []any{row.DocID(), status, outlet, ref, raw}
+	xc, xv := extraKeys(row)
+	for i, c := range xc {
+		args = append(args, xv[i])
+		set = append(set, fmt.Sprintf("%s=$%d", c, len(args)))
+	}
 	tag, err := d.pool.Exec(ctx, fmt.Sprintf(`
-		UPDATE %s SET status=$2, outlet_id=$3, ref_id=$4, doc=$5, updated_at=NOW() WHERE id=$1`, d.table),
-		row.DocID(), status, outlet, ref, raw)
+		UPDATE %s SET %s, updated_at=NOW() WHERE id=$1`, d.table, strings.Join(set, ", ")), args...)
 	if err != nil {
 		return err
 	}
