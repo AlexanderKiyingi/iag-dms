@@ -75,11 +75,11 @@ func (r *Repository) GetOrder(id string) (models.Order, error) {
 	return r.mem.getOrder(id)
 }
 
-func (r *Repository) CreateOrder(in models.OrderInput) models.Order {
+func (r *Repository) CreateOrder(in models.OrderInput) (models.Order, error) {
 	if r.pool != nil {
 		return r.pgCreateOrder(r.bg(), in)
 	}
-	return r.mem.createOrder(in)
+	return r.mem.createOrder(in), nil
 }
 
 func (r *Repository) UpdateOrderStatus(id, status string) (models.Order, error) {
@@ -124,18 +124,18 @@ func (r *Repository) ListCheckIns(opts ListOpts) ([]models.CheckIn, int) {
 	return r.mem.listCheckIns(opts)
 }
 
-func (r *Repository) CreateCheckIn(in models.CheckInInput) models.CheckIn {
+func (r *Repository) CreateCheckIn(in models.CheckInInput) (models.CheckIn, error) {
 	if r.pool != nil {
 		return r.pgCreateCheckIn(r.bg(), in)
 	}
-	return r.mem.createCheckIn(in)
+	return r.mem.createCheckIn(in), nil
 }
 
-func (r *Repository) CreateVisitReport(in models.VisitReportInput) models.VisitReport {
+func (r *Repository) CreateVisitReport(in models.VisitReportInput) (models.VisitReport, error) {
 	if r.pool != nil {
 		return r.pgCreateVisitReport(r.bg(), in)
 	}
-	return r.mem.createVisitReport(in)
+	return r.mem.createVisitReport(in), nil
 }
 
 func (r *Repository) Journey(repID string) models.JourneyDay {
@@ -187,11 +187,11 @@ func (r *Repository) ListInvoices(opts ListOpts) ([]models.Invoice, int) {
 	return r.mem.listInvoices(opts)
 }
 
-func (r *Repository) CreateInvoice(in models.InvoiceInput) models.Invoice {
+func (r *Repository) CreateInvoice(in models.InvoiceInput) (models.Invoice, error) {
 	if r.pool != nil {
 		return r.pgCreateInvoice(r.bg(), in)
 	}
-	return r.mem.createInvoice(in)
+	return r.mem.createInvoice(in), nil
 }
 
 func (r *Repository) ListPricing() []models.PricingTemplate {
@@ -250,25 +250,25 @@ func (r *Repository) CompleteCheckIn(id string) (models.CheckIn, error) {
 	return r.mem.completeCheckIn(id)
 }
 
-func (r *Repository) CreateClaim(in models.ClaimInput) models.Claim {
+func (r *Repository) CreateClaim(in models.ClaimInput) (models.Claim, error) {
 	if r.pool != nil {
 		return r.pgCreateClaim(r.bg(), in)
 	}
-	return r.mem.createClaim(in)
+	return r.mem.createClaim(in), nil
 }
 
-func (r *Repository) CreatePromotion(in models.PromotionInput) models.Promotion {
+func (r *Repository) CreatePromotion(in models.PromotionInput) (models.Promotion, error) {
 	if r.pool != nil {
 		return r.pgCreatePromotion(r.bg(), in)
 	}
-	return r.mem.createPromotion(in)
+	return r.mem.createPromotion(in), nil
 }
 
-func (r *Repository) CreateDispatch(in models.DispatchInput) models.Dispatch {
+func (r *Repository) CreateDispatch(in models.DispatchInput) (models.Dispatch, error) {
 	if r.pool != nil {
 		return r.pgCreateDispatch(r.bg(), in)
 	}
-	return r.mem.createDispatch(in)
+	return r.mem.createDispatch(in), nil
 }
 
 // ---- Deletes ---------------------------------------------------------------
@@ -359,11 +359,11 @@ func (r *Repository) PatchInvoice(id string, patch models.InvoicePatch) (models.
 	return r.mem.patchInvoice(id, patch)
 }
 
-func (r *Repository) RunReport(in models.ReportRunInput) models.ReportRun {
+func (r *Repository) RunReport(in models.ReportRunInput) (models.ReportRun, error) {
 	if r.pool != nil {
 		return r.pgRunReport(r.bg(), in)
 	}
-	return r.mem.runReport(in)
+	return r.mem.runReport(in), nil
 }
 
 func (r *Repository) ExportPage(page, format string) models.ExportPayload {

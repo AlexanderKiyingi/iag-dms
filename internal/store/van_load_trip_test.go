@@ -4,15 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/iag/dms/backend/db"
-	"github.com/iag/dms/backend/internal/migrate"
 	"github.com/iag/dms/backend/internal/models"
 )
 
@@ -105,19 +100,10 @@ func TestVanLoadTripFilterBlankIsNoFilter(t *testing.T) {
 // Postgres path: the fleet_trip_ref column is written on insert/update and the
 // list filter reads it.
 func TestVanLoadFleetTripPostgres(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
+	// testPool connects the way the service does (search_path dms, public);
+	// a bare pgxpool.New finds none of the dms tables.
+	pool := testPool(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
-	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	r := New(pool)
 	sfx := fmt.Sprint(time.Now().UnixNano())
 	checkTripFilterAndMerge(t, r, sfx)

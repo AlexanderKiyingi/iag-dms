@@ -113,7 +113,11 @@ func (h *API) CreateOrder(c *gin.Context) {
 		badRequest(c, "outletId is required")
 		return
 	}
-	o := h.Repo.CreateOrder(in)
+	o, err := h.Repo.CreateOrder(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.order.created", gin.H{"id": o.ID, "status": o.Status})
 	// Notify the ops/sales desk when a new distribution order is placed.
 	if recipient := events.DefaultNotifyRecipient(); recipient != "" && h.Events != nil {
@@ -186,7 +190,11 @@ func (h *API) CreateCheckIn(c *gin.Context) {
 		badRequest(c, "repId and outletId are required")
 		return
 	}
-	ci := h.Repo.CreateCheckIn(in)
+	ci, err := h.Repo.CreateCheckIn(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.checkin.created", gin.H{"id": ci.ID, "repId": ci.RepID})
 	h.recordAudit(c, "CreateCheckIn", store.AuditDetail("check-in", ci.ID, "created"))
 	c.JSON(http.StatusCreated, ci)
@@ -198,7 +206,11 @@ func (h *API) CreateVisitReport(c *gin.Context) {
 		badRequest(c, "repId and outletId are required")
 		return
 	}
-	v := h.Repo.CreateVisitReport(in)
+	v, err := h.Repo.CreateVisitReport(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.visit.reported", gin.H{"id": v.ID, "outcome": v.Outcome})
 	h.recordAudit(c, "CreateVisitReport", store.AuditDetail("visit-report", v.ID, "created"))
 	c.JSON(http.StatusCreated, v)
@@ -264,7 +276,11 @@ func (h *API) CreateInvoice(c *gin.Context) {
 		badRequest(c, "distributorId is required")
 		return
 	}
-	inv := h.Repo.CreateInvoice(in)
+	inv, err := h.Repo.CreateInvoice(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 
 	// Finance is the system of record for invoices. When wired, push the
 	// invoice upstream so the number we return — and every subsequent
@@ -353,7 +369,10 @@ func (h *API) publish(c *gin.Context, eventType string, data any) {
 	if h.Events == nil || !h.Events.Enabled() {
 		return
 	}
-	_ = h.Events.Publish(c.Request.Context(), eventType, data)
+	// Best-effort: the write is saved; a lost event is logged, not returned.
+	if err := h.Events.Publish(c.Request.Context(), eventType, data); err != nil {
+		slog.ErrorContext(c.Request.Context(), "dms: event not published", "type", eventType, "err", err)
+	}
 }
 
 func (h *API) Notifications(c *gin.Context) {

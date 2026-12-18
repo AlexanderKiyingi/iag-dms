@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"html"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -56,7 +57,10 @@ func (h *API) GetInvoiceDocument(c *gin.Context) {
 	}
 	docURL := h.Cfg.PublicAPIURL + h.Cfg.GatewayAPIPrefix + "/v1/invoices/" + id + "/document"
 	if inv.DocumentURL != docURL {
-		_ = h.Repo.SetInvoiceDocument(id, docURL)
+		// Only a convenience link for the frontend; the document still renders.
+		if err := h.Repo.SetInvoiceDocument(id, docURL); err != nil {
+			slog.ErrorContext(c.Request.Context(), "dms: invoice document link not saved", "invoice", id, "err", err)
+		}
 	}
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(renderInvoiceHTML(inv)))
 }

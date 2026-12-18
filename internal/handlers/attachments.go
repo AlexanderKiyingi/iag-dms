@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
@@ -74,7 +75,10 @@ func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Att
 		UploadedBy:  auth.ActorName(c),
 	})
 	if err != nil {
-		_ = h.Storage.Delete(key)
+		if derr := h.Storage.Delete(key); derr != nil {
+			slog.ErrorContext(c.Request.Context(), "dms: orphaned upload not removed", "key", key, "err", derr)
+		}
+		slog.ErrorContext(c.Request.Context(), "dms: attachment record failed", "owner", ownerType+"/"+ownerID, "err", err)
 		apierrService(c, "attachment record failed")
 		return models.Attachment{}, false
 	}

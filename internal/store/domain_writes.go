@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/iag/dms/backend/internal/models"
 )
 
@@ -61,11 +63,14 @@ func (r *Repository) pgListJourneyAssignments(ctx context.Context, repID, date s
 }
 
 func (r *Repository) pgCreateJourneyAssignment(ctx context.Context, in models.JourneyAssignmentInput) (models.JourneyAssignment, error) {
-	id, _ := r.pgNextID(ctx, "JNY")
+	id, err := r.pgNextID(ctx, "JNY")
+	if err != nil {
+		return models.JourneyAssignment{}, err
+	}
 	a := models.JourneyAssignment{
 		ID: id, RepID: in.RepID, Date: in.Date, BeatID: in.BeatID, Seq: in.Seq, Status: "planned",
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO dms_journey_assignments (id, rep_id, date, beat_id, seq, status)
 		VALUES ($1,$2,$3::date,$4,$5,$6)`,
 		a.ID, a.RepID, a.Date, a.BeatID, a.Seq, a.Status)
@@ -198,20 +203,30 @@ func nextVersion(prev string) string {
 }
 
 func (r *Repository) pgCreatePricing(ctx context.Context, in models.PricingInput, actor string) (models.PricingTemplate, error) {
-	id, _ := r.pgNextID(ctx, "PRC")
 	currency := in.Currency
 	if currency == "" {
 		currency = "UGX"
 	}
-	p := models.PricingTemplate{ID: id, Name: in.Name, Channel: in.Channel, Version: "v1", Currency: currency, Status: "draft"}
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO dms_pricing_templates (id, name, channel, version, currency, status, created_by, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'draft',$6,NOW())`,
-		p.ID, p.Name, p.Channel, p.Version, p.Currency, actor)
-	if err == nil {
-		r.pgInsertPricingVersion(ctx, p.ID, p.Version, actor)
+	p := models.PricingTemplate{Name: in.Name, Channel: in.Channel, Version: "v1", Currency: currency, Status: "draft"}
+	// The template and its first version row are saved together or not at all.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		id, err := pgNextIDOn(ctx, tx, "PRC")
+		if err != nil {
+			return err
+		}
+		p.ID = id
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO dms_pricing_templates (id, name, channel, version, currency, status, created_by, updated_at)
+			VALUES ($1,$2,$3,$4,$5,'draft',$6,NOW())`,
+			p.ID, p.Name, p.Channel, p.Version, p.Currency, actor); err != nil {
+			return err
+		}
+		return pgInsertPricingVersion(ctx, tx, p.ID, p.Version, actor)
+	})
+	if err != nil {
+		return models.PricingTemplate{}, err
 	}
-	return p, err
+	return p, nil
 }
 
 func (r *Repository) pgPatchPricing(ctx context.Context, id string, patch models.PricingPatch, actor string) (models.PricingTemplate, error) {
@@ -238,11 +253,14 @@ func (r *Repository) pgPatchPricing(ctx context.Context, id string, patch models
 	if patch.Status == "" {
 		p.Status = "draft"
 	}
-	_, err = r.pool.Exec(ctx, `UPDATE dms_pricing_templates SET name=$2, channel=$3, currency=$4, version=$5, status=$6, updated_at=NOW() WHERE id=$1`,
-		p.ID, p.Name, p.Channel, p.Currency, p.Version, p.Status)
-	if err == nil {
-		r.pgInsertPricingVersion(ctx, p.ID, p.Version, actor)
-	}
+	// The edit and its version row are saved together or not at all.
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE dms_pricing_templates SET name=$2, channel=$3, currency=$4, version=$5, status=$6, updated_at=NOW() WHERE id=$1`,
+			p.ID, p.Name, p.Channel, p.Currency, p.Version, p.Status); err != nil {
+			return err
+		}
+		return pgInsertPricingVersion(ctx, tx, p.ID, p.Version, actor)
+	})
 	return p, err
 }
 
@@ -255,15 +273,21 @@ func (r *Repository) pgApprovePricing(ctx context.Context, id, actor string) (mo
 		return models.PricingTemplate{}, ErrNotFound
 	}
 	var p models.PricingTemplate
-	_ = r.pool.QueryRow(ctx, `SELECT id, name, channel, version, currency, status FROM dms_pricing_templates WHERE id=$1`, id).
+	err = r.pool.QueryRow(ctx, `SELECT id, name, channel, version, currency, status FROM dms_pricing_templates WHERE id=$1`, id).
 		Scan(&p.ID, &p.Name, &p.Channel, &p.Version, &p.Currency, &p.Status)
-	return p, nil
+	return p, err
 }
 
-func (r *Repository) pgInsertPricingVersion(ctx context.Context, templateID, version, actor string) {
-	vid, _ := r.pgNextID(ctx, "PRV")
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_pricing_versions (id, template_id, version, created_by) VALUES ($1,$2,$3,$4)`,
-		vid, templateID, version, actor)
+func pgInsertPricingVersion(ctx context.Context, q dbtx, templateID, version, actor string) error {
+	vid, err := pgNextIDOn(ctx, q, "PRV")
+	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO dms_pricing_versions (id, template_id, version, created_by) VALUES ($1,$2,$3,$4)`,
+		vid, templateID, version, actor); err != nil {
+		return fmt.Errorf("record pricing version: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) pgListPricingVersions(ctx context.Context, templateID string) []models.PricingVersion {
@@ -446,7 +470,10 @@ func (r *Repository) pgListReportSchedules(ctx context.Context) []models.ReportS
 }
 
 func (r *Repository) pgCreateReportSchedule(ctx context.Context, in models.ReportScheduleInput) (models.ReportSchedule, error) {
-	id, _ := r.pgNextID(ctx, "SCH")
+	id, err := r.pgNextID(ctx, "SCH")
+	if err != nil {
+		return models.ReportSchedule{}, err
+	}
 	channel := in.Channel
 	if channel == "" {
 		channel = "email"
@@ -455,7 +482,7 @@ func (r *Repository) pgCreateReportSchedule(ctx context.Context, in models.Repor
 		ID: id, TemplateID: in.TemplateID, Name: in.Name, Cron: in.Cron,
 		Channel: channel, Recipient: in.Recipient, Active: true,
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO dms_report_schedules (id, template_id, name, cron, channel, recipient, active)
 		VALUES ($1,$2,$3,$4,$5,$6,true)`,
 		s.ID, s.TemplateID, s.Name, s.Cron, s.Channel, s.Recipient)

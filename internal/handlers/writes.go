@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,7 +91,11 @@ func (h *API) CreateClaim(c *gin.Context) {
 		badRequest(c, "outletId and type are required")
 		return
 	}
-	cl := h.Repo.CreateClaim(in)
+	cl, err := h.Repo.CreateClaim(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.claim.created", gin.H{"id": cl.ID, "type": cl.Type})
 	h.recordAudit(c, "CreateClaim", store.AuditDetail("claim", cl.ID, "created"))
 	c.JSON(http.StatusCreated, cl)
@@ -102,7 +107,11 @@ func (h *API) CreatePromotion(c *gin.Context) {
 		badRequest(c, "name is required")
 		return
 	}
-	p := h.Repo.CreatePromotion(in)
+	p, err := h.Repo.CreatePromotion(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.promotion.created", gin.H{"id": p.ID, "name": p.Name})
 	h.recordAudit(c, "CreatePromotion", store.AuditDetail("promotion", p.ID, "created"))
 	c.JSON(http.StatusCreated, p)
@@ -114,7 +123,11 @@ func (h *API) CreateDispatch(c *gin.Context) {
 		badRequest(c, "truckId and orderIds are required")
 		return
 	}
-	d := h.Repo.CreateDispatch(in)
+	d, err := h.Repo.CreateDispatch(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.dispatch.created", dispatchCreatedPayload(d))
 	h.recordAudit(c, "CreateDispatch", store.AuditDetail("dispatch", d.ID, "created"))
 	c.JSON(http.StatusCreated, d)
@@ -273,6 +286,9 @@ func writeStoreErr(c *gin.Context, err error, failMsg string) {
 		conflict(c, strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": "))
 		return
 	}
+	// The caller sees only failMsg; the cause goes to the log.
+	slog.ErrorContext(c.Request.Context(), "dms: request failed",
+		"method", c.Request.Method, "path", c.FullPath(), "msg", failMsg, "err", err)
 	apierr.JSONStatus(c, http.StatusInternalServerError, failMsg)
 }
 
@@ -290,7 +306,11 @@ func (h *API) RunReport(c *gin.Context) {
 		badRequest(c, "name or templateId is required")
 		return
 	}
-	run := h.Repo.RunReport(in)
+	run, err := h.Repo.RunReport(in)
+	if err != nil {
+		writeStoreErr(c, err, "report failed")
+		return
+	}
 	// Deliver by email when a recipient was supplied (report studio "schedule
 	// delivery"): the notifications service renders and sends it.
 	//

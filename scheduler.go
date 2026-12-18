@@ -27,11 +27,15 @@ func runReportScheduler(ctx context.Context, repo *store.Repository, bus *events
 			return
 		case <-ticker.C:
 			for _, s := range repo.DueReportSchedules() {
-				run := repo.RunReport(models.ReportRunInput{
+				run, err := repo.RunReport(models.ReportRunInput{
 					TemplateID: s.TemplateID,
 					Name:       s.Name,
 					EmailTo:    s.Recipient,
 				})
+				if err != nil {
+					slog.ErrorContext(ctx, "scheduled report not run", "schedule", s.ID, "err", err)
+					continue
+				}
 				channel := s.Channel
 				if channel == "" {
 					channel = "email"

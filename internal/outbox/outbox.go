@@ -203,11 +203,16 @@ func (p *Publisher) drainOnce(ctx context.Context) (int, error) {
 	for _, r := range rows {
 		if err := p.dispatcher.DispatchOutbox(ctx, r); err != nil {
 			delay := backoffFor(r.Attempts, p.maxBackoff)
-			_ = p.store.MarkFailed(ctx, r.ID, err.Error(), delay)
+			if merr := p.store.MarkFailed(ctx, r.ID, err.Error(), delay); merr != nil {
+				slog.Error("outbox mark-failed not saved", "id", r.ID, "err", merr)
+			}
 			slog.Warn("outbox dispatch failed", "id", r.ID, "type", r.EventType, "err", err)
 			continue
 		}
-		_ = p.store.MarkDispatched(ctx, r.ID)
+		if err := p.store.MarkDispatched(ctx, r.ID); err != nil {
+			// The row stays claimable, so it may be sent again.
+			slog.Error("outbox mark-dispatched not saved", "id", r.ID, "err", err)
+		}
 	}
 	return len(rows), nil
 }

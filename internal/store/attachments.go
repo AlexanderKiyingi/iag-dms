@@ -30,7 +30,11 @@ func (r *Repository) ListAttachments(ownerType, ownerID string) []models.Attachm
 
 func (r *Repository) pgCreateAttachment(ctx context.Context, a models.Attachment) (models.Attachment, error) {
 	if a.ID == "" {
-		a.ID, _ = r.pgNextID(ctx, "ATT")
+		id, err := r.pgNextID(ctx, "ATT")
+		if err != nil {
+			return models.Attachment{}, err
+		}
+		a.ID = id
 	}
 	a.CreatedAt = now()
 	_, err := r.pool.Exec(ctx, `

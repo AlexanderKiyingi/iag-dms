@@ -112,25 +112,35 @@ func (r *Repository) pgCompleteCheckIn(ctx context.Context, id string) (models.C
 	if err != nil {
 		return ci, err
 	}
-	_, _ = r.pool.Exec(ctx, `UPDATE dms_field_reps SET status = 'active' WHERE id = $1 AND status = 'clocked_in'`, ci.RepID)
+	if _, err := r.pool.Exec(ctx, `UPDATE dms_field_reps SET status = 'active' WHERE id = $1 AND status = 'clocked_in'`, ci.RepID); err != nil {
+		return ci, err
+	}
 	return ci, nil
 }
 
-func (r *Repository) pgCreateClaim(ctx context.Context, in models.ClaimInput) models.Claim {
-	id, _ := r.pgNextID(ctx, "CLM")
+func (r *Repository) pgCreateClaim(ctx context.Context, in models.ClaimInput) (models.Claim, error) {
+	id, err := r.pgNextID(ctx, "CLM")
+	if err != nil {
+		return models.Claim{}, err
+	}
 	c := models.Claim{
 		ID: id, OutletID: in.OutletID, Type: in.Type,
 		Status: "open", AmountUGX: in.AmountUGX, CreatedAt: now(),
 	}
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_claims (id, outlet_id, claim_type, status, amount_ugx, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6)`,
-		c.ID, c.OutletID, c.Type, c.Status, c.AmountUGX, c.CreatedAt)
-	return c
+		c.ID, c.OutletID, c.Type, c.Status, c.AmountUGX, c.CreatedAt); err != nil {
+		return models.Claim{}, err
+	}
+	return c, nil
 }
 
-func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionInput) models.Promotion {
-	id, _ := r.pgNextID(ctx, "TPM")
+func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionInput) (models.Promotion, error) {
+	id, err := r.pgNextID(ctx, "TPM")
+	if err != nil {
+		return models.Promotion{}, err
+	}
 	roi := in.ROI
 	if roi == 0 {
 		roi = 2.0
@@ -138,27 +148,46 @@ func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionI
 	p := models.Promotion{
 		ID: id, Name: in.Name, SKU: in.SKU, ROI: roi, Status: "active", Outlets: in.Outlets,
 	}
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_promotions (id, name, sku, roi, status, outlets) VALUES ($1,$2,$3,$4,$5,$6)`,
-		p.ID, p.Name, p.SKU, p.ROI, p.Status, p.Outlets)
-	return p
+	if _, err := r.pool.Exec(ctx, `INSERT INTO dms_promotions (id, name, sku, roi, status, outlets) VALUES ($1,$2,$3,$4,$5,$6)`,
+		p.ID, p.Name, p.SKU, p.ROI, p.Status, p.Outlets); err != nil {
+		return models.Promotion{}, err
+	}
+	return p, nil
 }
 
-func (r *Repository) pgCreateDispatch(ctx context.Context, in models.DispatchInput) models.Dispatch {
-	id, _ := r.pgNextID(ctx, "DXP")
+func (r *Repository) pgCreateDispatch(ctx context.Context, in models.DispatchInput) (models.Dispatch, error) {
 	eta := in.ETA
 	if eta == "" {
 		eta = "< 6h"
 	}
 	d := models.Dispatch{
-		ID: id, TruckID: in.TruckID, Driver: in.Driver,
+		TruckID: in.TruckID, Driver: in.Driver,
 		OrderIDs: in.OrderIDs, Status: "planned", ETA: eta, UpdatedAt: now(),
 	}
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_dispatches (id, truck_id, driver, status, eta, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt)
-	for _, oid := range in.OrderIDs {
-		_, _ = r.pool.Exec(ctx, `INSERT INTO dms_dispatch_orders (dispatch_id, order_id) VALUES ($1,$2)`, d.ID, oid)
+	// The id, the dispatch and its order links are saved together or not at
+	// all: a half-written dispatch with some of its orders missing would send
+	// a truck out short.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		id, err := pgNextIDOn(ctx, tx, "DXP")
+		if err != nil {
+			return err
+		}
+		d.ID = id
+		if _, err := tx.Exec(ctx, `INSERT INTO dms_dispatches (id, truck_id, driver, status, eta, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+			d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt); err != nil {
+			return err
+		}
+		for _, oid := range in.OrderIDs {
+			if _, err := tx.Exec(ctx, `INSERT INTO dms_dispatch_orders (dispatch_id, order_id) VALUES ($1,$2)`, d.ID, oid); err != nil {
+				return fmt.Errorf("link order %s: %w", oid, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.Dispatch{}, err
 	}
-	return d
+	return d, nil
 }
 
 // ---- Generic deletes -------------------------------------------------------
@@ -285,11 +314,9 @@ func (r *Repository) pgDeleteClaim(ctx context.Context, id string) error {
 }
 
 func (r *Repository) pgDeleteDispatch(ctx context.Context, id string) error {
-	if err := r.pgDelete(ctx, "dms_dispatches", id); err != nil {
-		return err
-	}
-	_, _ = r.pool.Exec(ctx, `DELETE FROM dms_dispatch_orders WHERE dispatch_id=$1`, id)
-	return nil
+	// dms_dispatch_orders.dispatch_id is ON DELETE CASCADE, so the order
+	// links go with the dispatch in the same statement.
+	return r.pgDelete(ctx, "dms_dispatches", id)
 }
 
 func (r *Repository) pgDeleteInvoice(ctx context.Context, id string) error {
@@ -418,11 +445,13 @@ func (r *Repository) pgPatchInvoice(ctx context.Context, id string, patch models
 	return inv, err
 }
 
-func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) models.ReportRun {
+func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) (models.ReportRun, error) {
 	name := strings.TrimSpace(in.Name)
 	page := "outlets"
 	if name == "" && in.TemplateID != "" {
-		_ = r.pool.QueryRow(ctx, `SELECT name, data_source FROM dms_report_templates WHERE id = $1`, in.TemplateID).Scan(&name, &page)
+		if err := r.pool.QueryRow(ctx, `SELECT name, data_source FROM dms_report_templates WHERE id = $1`, in.TemplateID).Scan(&name, &page); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return models.ReportRun{}, err
+		}
 	}
 	if name == "" {
 		name = "Custom report"
@@ -431,17 +460,24 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 		page = "outlets"
 	}
 	jobID := uuid.NewString()
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_report_jobs (id, name, template_id, status, email_to, created_at)
 		VALUES ($1,$2,$3,'running',$4,NOW())
-	`, jobID, name, in.TemplateID, in.EmailTo)
+	`, jobID, name, in.TemplateID, in.EmailTo); err != nil {
+		return models.ReportRun{}, fmt.Errorf("record report job: %w", err)
+	}
 	payload := r.pgExportPage(ctx, page, "json")
-	raw, _ := json.Marshal(payload)
-	_, _ = r.pool.Exec(ctx, `
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return models.ReportRun{}, fmt.Errorf("encode report %s: %w", jobID, err)
+	}
+	if _, err := r.pool.Exec(ctx, `
 		UPDATE dms_report_jobs
 		SET status = 'completed', row_count = $2, result = $3::jsonb, completed_at = NOW()
 		WHERE id = $1
-	`, jobID, payload.RowCount, raw)
+	`, jobID, payload.RowCount, raw); err != nil {
+		return models.ReportRun{}, fmt.Errorf("save report %s: %w", jobID, err)
+	}
 	msg := fmt.Sprintf("Report generated (%d rows)", payload.RowCount)
 	if strings.TrimSpace(in.EmailTo) != "" {
 		// The handler dispatches the mail (a link to this run) once the job
@@ -453,7 +489,7 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 	return models.ReportRun{
 		JobID: jobID, Name: name, Status: "completed",
 		RowCount: payload.RowCount, Message: msg,
-	}
+	}, nil
 }
 
 func (r *Repository) pgExportPage(ctx context.Context, page, format string) models.ExportPayload {

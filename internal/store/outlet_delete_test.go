@@ -4,15 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/iag/dms/backend/db"
-	"github.com/iag/dms/backend/internal/migrate"
 	"github.com/iag/dms/backend/internal/models"
 )
 
@@ -67,19 +62,10 @@ func TestOutletDeleteRefusalWording(t *testing.T) {
 // Postgres path: secondary-sales rows (no foreign key) and the CRM link both
 // block the delete.
 func TestDeleteOutletPostgresGuards(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
+	// testPool connects the way the service does (search_path dms, public);
+	// a bare pgxpool.New finds none of the dms tables.
+	pool := testPool(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
-	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	if _, err := pool.Exec(ctx, `INSERT INTO dms_distributors (id, name) VALUES ('D-DEL','Del') ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatalf("distributor: %v", err)
 	}
@@ -100,7 +86,7 @@ func TestDeleteOutletPostgresGuards(t *testing.T) {
 	}
 	r := New(pool)
 
-	err = r.DeleteOutlet(sec)
+	err := r.DeleteOutlet(sec)
 	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "has 1 collection;") {
 		t.Fatalf("outlet with a collection: got %v", err)
 	}

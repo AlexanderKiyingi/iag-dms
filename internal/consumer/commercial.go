@@ -84,7 +84,9 @@ func (c *Commercial) handle(ctx context.Context, raw []byte) error {
 			if err := c.repo.ApplyCommercialEvent(ctx, env.ID, env.Type, env.Data); err != nil {
 				return err
 			}
-			_, _ = c.repo.AppendAudit(ctx, "InboundEvent", env.Type, "kafka-consumer")
+			if _, err := c.repo.AppendAudit(ctx, "InboundEvent", env.Type, "kafka-consumer"); err != nil {
+				slog.Error("dms consumer audit entry not recorded", "type", env.Type, "err", err)
+			}
 		}
 		slog.Debug("dms consumer event applied", "type", env.Type)
 	}

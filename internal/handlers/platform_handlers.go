@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -114,5 +115,9 @@ func (h *API) recordAudit(c *gin.Context, action, detail string) {
 	if h.Repo == nil {
 		return
 	}
-	_, _ = h.Repo.AppendAudit(c.Request.Context(), action, detail, auth.ActorName(c))
+	// The audit row follows a write that is already saved; a miss is logged
+	// rather than turning a successful request into an error.
+	if _, err := h.Repo.AppendAudit(c.Request.Context(), action, detail, auth.ActorName(c)); err != nil {
+		slog.ErrorContext(c.Request.Context(), "dms: audit entry not recorded", "action", action, "detail", detail, "err", err)
+	}
 }

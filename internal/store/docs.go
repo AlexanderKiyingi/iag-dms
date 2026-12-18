@@ -255,15 +255,14 @@ func (d *docTable[T]) delete(ctx context.Context, id string) error {
 
 // nextID mints a prefixed sequential id — the Postgres counter table when
 // there is a pool, a per-table counter otherwise.
-func (d *docTable[T]) nextID(ctx context.Context, r *Repository, prefix string) string {
+func (d *docTable[T]) nextID(ctx context.Context, r *Repository, prefix string) (string, error) {
 	if d.pool != nil {
-		id, _ := r.pgNextID(ctx, prefix)
-		return id
+		return r.pgNextID(ctx, prefix)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.seq++
-	return fmt.Sprintf("%s-%05d", prefix, d.seq)
+	return fmt.Sprintf("%s-%05d", prefix, d.seq), nil
 }
 
 // sortByExpiry orders batches nearest-expiry first (FEFO); blanks last.

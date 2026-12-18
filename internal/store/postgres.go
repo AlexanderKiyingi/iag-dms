@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/iag/dms/backend/internal/models"
 )
@@ -177,8 +180,12 @@ func (r *Repository) pgCreateOutlet(ctx context.Context, in models.OutletInput) 
 		o.LicenseExpiry, o.Notes, attrs); err != nil {
 		return models.Outlet{}, err
 	}
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_alerts (id, kind, title, detail) VALUES ($1,'outlet',$2,$3)`,
-		uuid.NewString(), "Outlet activated · "+id, in.Name)
+	// The alert is a side note on the dashboard; the outlet is already saved,
+	// so a failed alert is logged rather than failing the create.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO dms_alerts (id, kind, title, detail) VALUES ($1,'outlet',$2,$3)`,
+		uuid.NewString(), "Outlet activated · "+id, in.Name); err != nil {
+		slog.ErrorContext(ctx, "dms: outlet alert not recorded", "outlet", id, "err", err)
+	}
 	return o, nil
 }
 
@@ -215,20 +222,27 @@ func (r *Repository) pgGetOrder(ctx context.Context, id string) (models.Order, e
 	return o, err
 }
 
-func (r *Repository) pgCreateOrder(ctx context.Context, in models.OrderInput) models.Order {
-	id, _ := r.pgNextID(ctx, "SO")
+func (r *Repository) pgCreateOrder(ctx context.Context, in models.OrderInput) (models.Order, error) {
 	outletName := ""
-	_ = r.pool.QueryRow(ctx, `SELECT name FROM dms_outlets WHERE id = $1`, in.OutletID).Scan(&outletName)
+	if err := r.pool.QueryRow(ctx, `SELECT name FROM dms_outlets WHERE id = $1`, in.OutletID).Scan(&outletName); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return models.Order{}, err
+	}
+	id, err := r.pgNextID(ctx, "SO")
+	if err != nil {
+		return models.Order{}, err
+	}
 	ts := now()
 	o := models.Order{
 		ID: id, OutletID: in.OutletID, OutletName: outletName, DistributorID: in.DistributorID,
 		RepID: in.RepID, Status: "draft", AmountUGX: in.AmountUGX, Currency: "UGX", CreatedAt: ts, UpdatedAt: ts,
 	}
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_orders (id, outlet_id, outlet_name, distributor_id, rep_id, status, amount_ugx, currency, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
-		o.ID, o.OutletID, o.OutletName, o.DistributorID, o.RepID, o.Status, o.AmountUGX, o.Currency, ts)
-	return o
+		o.ID, o.OutletID, o.OutletName, o.DistributorID, o.RepID, o.Status, o.AmountUGX, o.Currency, ts); err != nil {
+		return models.Order{}, err
+	}
+	return o, nil
 }
 
 func (r *Repository) pgUpdateOrderStatus(ctx context.Context, id, status string) (models.Order, error) {
@@ -353,28 +367,39 @@ func (r *Repository) pgListCheckIns(ctx context.Context, opts ListOpts) ([]model
 	return paginate(all, opts)
 }
 
-func (r *Repository) pgCreateCheckIn(ctx context.Context, in models.CheckInInput) models.CheckIn {
+func (r *Repository) pgCreateCheckIn(ctx context.Context, in models.CheckInInput) (models.CheckIn, error) {
 	ci := models.CheckIn{
 		ID: uuid.NewString(), RepID: in.RepID, OutletID: in.OutletID,
 		Lat: in.Lat, Lng: in.Lng, ArrivedAt: now(), Status: "active",
 	}
-	_, _ = r.pool.Exec(ctx, `
-		INSERT INTO dms_check_ins (id, rep_id, outlet_id, lat, lng, arrived_at, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, ci.ID, ci.RepID, ci.OutletID, ci.Lat, ci.Lng, ci.ArrivedAt, ci.Status)
-	_, _ = r.pool.Exec(ctx, `UPDATE dms_field_reps SET status = 'clocked_in' WHERE id = $1`, in.RepID)
-	return ci
+	// The check-in and the rep's clocked-in status are saved together or not at all.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO dms_check_ins (id, rep_id, outlet_id, lat, lng, arrived_at, status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, ci.ID, ci.RepID, ci.OutletID, ci.Lat, ci.Lng, ci.ArrivedAt, ci.Status); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE dms_field_reps SET status = 'clocked_in' WHERE id = $1`, in.RepID)
+		return err
+	})
+	if err != nil {
+		return models.CheckIn{}, err
+	}
+	return ci, nil
 }
 
-func (r *Repository) pgCreateVisitReport(ctx context.Context, in models.VisitReportInput) models.VisitReport {
+func (r *Repository) pgCreateVisitReport(ctx context.Context, in models.VisitReportInput) (models.VisitReport, error) {
 	v := models.VisitReport{
 		ID: uuid.NewString(), RepID: in.RepID, OutletID: in.OutletID,
 		Outcome: in.Outcome, Notes: in.Notes, Lat: in.Lat, Lng: in.Lng, CreatedAt: now(),
 	}
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_visit_reports (id, rep_id, outlet_id, outcome, notes, lat, lng, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		v.ID, v.RepID, v.OutletID, v.Outcome, v.Notes, v.Lat, v.Lng, v.CreatedAt)
-	return v
+		v.ID, v.RepID, v.OutletID, v.Outcome, v.Notes, v.Lat, v.Lng, v.CreatedAt); err != nil {
+		return models.VisitReport{}, err
+	}
+	return v, nil
 }
 
 func (r *Repository) pgListPromotions(ctx context.Context, opts ListOpts) ([]models.Promotion, int) {
@@ -520,10 +545,15 @@ func (r *Repository) pgListInvoices(ctx context.Context, opts ListOpts) ([]model
 	return paginate(all, opts)
 }
 
-func (r *Repository) pgCreateInvoice(ctx context.Context, in models.InvoiceInput) models.Invoice {
-	id, _ := r.pgNextID(ctx, "INV")
+func (r *Repository) pgCreateInvoice(ctx context.Context, in models.InvoiceInput) (models.Invoice, error) {
 	name := ""
-	_ = r.pool.QueryRow(ctx, `SELECT name FROM dms_distributors WHERE id = $1`, in.DistributorID).Scan(&name)
+	if err := r.pool.QueryRow(ctx, `SELECT name FROM dms_distributors WHERE id = $1`, in.DistributorID).Scan(&name); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return models.Invoice{}, err
+	}
+	id, err := r.pgNextID(ctx, "INV")
+	if err != nil {
+		return models.Invoice{}, err
+	}
 	due := in.DueDate
 	if due.IsZero() {
 		due = time.Now().UTC().AddDate(0, 1, 0)
@@ -532,11 +562,13 @@ func (r *Repository) pgCreateInvoice(ctx context.Context, in models.InvoiceInput
 		ID: id, DistributorID: in.DistributorID, Distributor: name,
 		AmountUGX: in.AmountUGX, DueDate: due, Status: "open", OrderID: in.OrderID,
 	}
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_invoices (id, distributor_id, distributor_name, amount_ugx, due_date, status, order_id)
 		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''))`,
-		inv.ID, inv.DistributorID, inv.Distributor, inv.AmountUGX, inv.DueDate, inv.Status, inv.OrderID)
-	return inv
+		inv.ID, inv.DistributorID, inv.Distributor, inv.AmountUGX, inv.DueDate, inv.Status, inv.OrderID); err != nil {
+		return models.Invoice{}, err
+	}
+	return inv, nil
 }
 
 func (r *Repository) pgListPricing(ctx context.Context) []models.PricingTemplate {
@@ -638,14 +670,32 @@ func (r *Repository) pgSearch(ctx context.Context, q string, limit int) []models
 	return out
 }
 
+// dbtx is what pgNextID and the transactional writes need from either the
+// pool or an open transaction.
+type dbtx interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// pgNextID mints the next readable id for prefix (OUT-00012, SO-00340, ...)
+// from dms_id_counters. The upsert is one statement, so concurrent callers
+// each get their own number. A failure is returned, never papered over: it
+// used to fall back to "<prefix>-<8 hex>", which saved records under odd ids
+// and hid that the counter had broken.
 func (r *Repository) pgNextID(ctx context.Context, prefix string) (string, error) {
+	return pgNextIDOn(ctx, r.pool, prefix)
+}
+
+// pgNextIDOn is pgNextID on a given pool or transaction, so an id can be
+// taken in the same transaction as the insert that uses it.
+func pgNextIDOn(ctx context.Context, q dbtx, prefix string) (string, error) {
 	var n int64
-	err := r.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		INSERT INTO dms_id_counters (prefix, next_value) VALUES ($1, 2)
 		ON CONFLICT (prefix) DO UPDATE SET next_value = dms_id_counters.next_value + 1
 		RETURNING next_value - 1`, prefix).Scan(&n)
 	if err != nil {
-		return prefix + "-" + uuid.NewString()[:8], err
+		return "", fmt.Errorf("next %s id: %w", prefix, err)
 	}
 	return fmt.Sprintf("%s-%05d", prefix, n), nil
 }

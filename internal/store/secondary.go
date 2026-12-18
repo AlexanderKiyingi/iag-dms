@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"strings"
@@ -175,7 +176,11 @@ func (r *Repository) CreateVanLoad(in models.VanLoad) (models.VanLoad, error) {
 	if in.VehicleID == "" {
 		return models.VanLoad{}, invalid("a van load needs a vehicle")
 	}
-	in.ID = s.vanLoads.nextID(ctx, r, "VAN")
+	id, err := s.vanLoads.nextID(ctx, r, "VAN")
+	if err != nil {
+		return models.VanLoad{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	return in, s.vanLoads.insert(ctx, in)
 }
@@ -295,6 +300,17 @@ func (r *Repository) invoiceOutstanding(ctx context.Context, inv models.Secondar
 	return round2(math.Max(0, inv.AmountUGX-paid))
 }
 
+// refreshInvoiceLogged is refreshInvoice for an invoice the request did not
+// write itself (the invoice a collection or return used to point at, or one
+// whose collection was just deleted). The request's own write is saved by
+// then, so failing it would invite a duplicate on retry; the miss is logged
+// instead, and the invoice is corrected on its next refresh.
+func (r *Repository) refreshInvoiceLogged(ctx context.Context, id string) {
+	if _, err := r.refreshInvoice(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
+		slog.ErrorContext(ctx, "dms: invoice balance not refreshed", "invoice", id, "err", err)
+	}
+}
+
 // refreshInvoice recomputes an invoice's outstanding, flips it to paid when
 // settled, and pushes the outlet's live balance to the outlet row.
 func (r *Repository) refreshInvoice(ctx context.Context, id string) (models.SecondaryInvoice, error) {
@@ -326,7 +342,12 @@ func (r *Repository) refreshOutletBalance(ctx context.Context, outletID string) 
 	}
 	total := r.OutletOutstanding(outletID)
 	if r.pool != nil {
-		_, _ = r.pool.Exec(ctx, `UPDATE dms_outlets SET outstanding_ugx = $2 WHERE id = $1`, outletID, total)
+		// The outlet's balance is a cached roll-up recomputed on every invoice
+		// change; the write that triggered it is already saved, so a failure
+		// here is logged (the next refresh corrects it) instead of failing it.
+		if _, err := r.pool.Exec(ctx, `UPDATE dms_outlets SET outstanding_ugx = $2 WHERE id = $1`, outletID, total); err != nil {
+			slog.ErrorContext(ctx, "dms: outlet balance not refreshed", "outlet", outletID, "err", err)
+		}
 		return
 	}
 	r.mem.mu.Lock()
@@ -523,7 +544,11 @@ func (r *Repository) CreateSecondaryInvoice(in SecondaryInvoiceInput) (models.Se
 		return models.SecondaryInvoice{}, err
 	}
 	inv := in.SecondaryInvoice
-	inv.ID = s.invoices.nextID(ctx, r, "SINV")
+	id, err := s.invoices.nextID(ctx, r, "SINV")
+	if err != nil {
+		return models.SecondaryInvoice{}, err
+	}
+	inv.ID = id
 	inv.CreatedAt, inv.UpdatedAt = now(), now()
 	inv.OutstandingUGX = 0
 	if isConfirmedInvoice(inv.Status) {
@@ -635,12 +660,16 @@ func (r *Repository) CreateCollection(in models.Collection) (models.Collection, 
 	if _, err := r.validateCollection(ctx, &in, nil); err != nil {
 		return models.Collection{}, err
 	}
-	in.ID = s.collects.nextID(ctx, r, "COL")
+	id, err := s.collects.nextID(ctx, r, "COL")
+	if err != nil {
+		return models.Collection{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	if err := s.collects.insert(ctx, in); err != nil {
 		return in, err
 	}
-	_, err := r.refreshInvoice(ctx, in.InvoiceID)
+	_, err = r.refreshInvoice(ctx, in.InvoiceID)
 	return in, err
 }
 
@@ -672,7 +701,7 @@ func (r *Repository) UpdateCollection(id string, in models.Collection) (models.C
 		return in, err
 	}
 	if cur.InvoiceID != in.InvoiceID {
-		_, _ = r.refreshInvoice(ctx, cur.InvoiceID)
+		r.refreshInvoiceLogged(ctx, cur.InvoiceID)
 	}
 	return in, nil
 }
@@ -690,7 +719,7 @@ func (r *Repository) DeleteCollection(id string) error {
 	if err := s.collects.delete(ctx, id); err != nil {
 		return err
 	}
-	_, _ = r.refreshInvoice(ctx, cur.InvoiceID)
+	r.refreshInvoiceLogged(ctx, cur.InvoiceID)
 	return nil
 }
 
@@ -757,13 +786,17 @@ func (r *Repository) CreateOutletReturn(in models.OutletReturn) (models.OutletRe
 	if err := r.validateReturn(ctx, &in); err != nil {
 		return models.OutletReturn{}, err
 	}
-	in.ID = s.returns.nextID(ctx, r, "RET")
+	id, err := s.returns.nextID(ctx, r, "RET")
+	if err != nil {
+		return models.OutletReturn{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	if err := s.returns.insert(ctx, in); err != nil {
 		return in, err
 	}
 	if in.InvoiceID != "" {
-		_, _ = r.refreshInvoice(ctx, in.InvoiceID)
+		r.refreshInvoiceLogged(ctx, in.InvoiceID)
 	}
 	return in, nil
 }
@@ -788,7 +821,7 @@ func (r *Repository) UpdateOutletReturn(id string, in models.OutletReturn) (mode
 	}
 	for _, ref := range []string{in.InvoiceID, cur.InvoiceID} {
 		if ref != "" {
-			_, _ = r.refreshInvoice(ctx, ref)
+			r.refreshInvoiceLogged(ctx, ref)
 		}
 	}
 	return in, nil
@@ -808,7 +841,7 @@ func (r *Repository) DeleteOutletReturn(id string) error {
 		return err
 	}
 	if cur.InvoiceID != "" {
-		_, _ = r.refreshInvoice(ctx, cur.InvoiceID)
+		r.refreshInvoiceLogged(ctx, cur.InvoiceID)
 	}
 	return nil
 }
@@ -883,7 +916,11 @@ func (r *Repository) CreateVanRecon(in models.VanRecon) (models.VanRecon, error)
 	if err := r.closeVanRecon(ctx, &in); err != nil {
 		return models.VanRecon{}, err
 	}
-	in.ID = s.recons.nextID(ctx, r, "VRC")
+	id, err := s.recons.nextID(ctx, r, "VRC")
+	if err != nil {
+		return models.VanRecon{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	return in, s.recons.insert(ctx, in)
 }
@@ -952,7 +989,9 @@ func (r *Repository) refreshScheme(ctx context.Context, id string) {
 		sch.Status = "active"
 	}
 	sch.UpdatedAt = now()
-	_ = s.schemes.update(ctx, sch)
+	if err := s.schemes.update(ctx, sch); err != nil {
+		slog.ErrorContext(ctx, "dms: scheme redemption not refreshed", "scheme", id, "err", err)
+	}
 }
 
 func (r *Repository) CreateScheme(in models.Scheme) (models.Scheme, error) {
@@ -965,7 +1004,11 @@ func (r *Repository) CreateScheme(in models.Scheme) (models.Scheme, error) {
 	if in.Status == "" {
 		in.Status = "active"
 	}
-	in.ID = s.schemes.nextID(ctx, r, "SCH")
+	id, err := s.schemes.nextID(ctx, r, "SCH")
+	if err != nil {
+		return models.Scheme{}, err
+	}
+	in.ID = id
 	in.RedeemedValueUGX, in.RedeemedVolume = 0, 0
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	return in, s.schemes.insert(ctx, in)
@@ -1158,7 +1201,11 @@ func (r *Repository) CreateRepTarget(in models.RepTarget) (models.RepTarget, err
 	if err := computeTarget(&in); err != nil {
 		return models.RepTarget{}, err
 	}
-	in.ID = s.targets.nextID(ctx, r, "TGT")
+	id, err := s.targets.nextID(ctx, r, "TGT")
+	if err != nil {
+		return models.RepTarget{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	return in, s.targets.insert(ctx, in)
 }
@@ -1241,7 +1288,11 @@ func (r *Repository) CreateDamageClaim(in models.DamageClaim) (models.DamageClai
 	if err := r.validateClaim(ctx, &in); err != nil {
 		return models.DamageClaim{}, err
 	}
-	in.ID = s.claims.nextID(ctx, r, "DCL")
+	id, err := s.claims.nextID(ctx, r, "DCL")
+	if err != nil {
+		return models.DamageClaim{}, err
+	}
+	in.ID = id
 	in.CreatedAt, in.UpdatedAt = now(), now()
 	return in, s.claims.insert(ctx, in)
 }
