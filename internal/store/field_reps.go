@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/iag/dms/backend/internal/models"
 )
@@ -95,10 +98,10 @@ func (r *Repository) pgGetRep(ctx context.Context, id string) (models.FieldRep, 
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, name, beat_id, region, level, status FROM dms_field_reps WHERE id=$1`, id).
 		Scan(&rep.ID, &rep.Name, &rep.BeatID, &rep.Region, &rep.Level, &rep.Status)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return rep, ErrNotFound
 	}
-	return rep, nil
+	return rep, err
 }
 
 func (r *Repository) pgCreateRep(ctx context.Context, in models.FieldRep) (models.FieldRep, error) {

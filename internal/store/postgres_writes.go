@@ -18,8 +18,12 @@ func (r *Repository) pgPatchOutlet(ctx context.Context, id string, patch models.
 	if err != nil {
 		return o, err
 	}
-	if patch.BeatID != nil && !r.pgBeatExists(ctx, *patch.BeatID) {
-		return models.Outlet{}, fmt.Errorf("%w: beat %q not found", ErrInvalidInput, *patch.BeatID)
+	if patch.BeatID != nil {
+		if ok, err := r.pgBeatExists(ctx, *patch.BeatID); err != nil {
+			return models.Outlet{}, err
+		} else if !ok {
+			return models.Outlet{}, fmt.Errorf("%w: beat %q not found", ErrInvalidInput, *patch.BeatID)
+		}
 	}
 	patch.Apply(&o)
 	attrs, _ := json.Marshal(o.Attrs)
@@ -79,22 +83,15 @@ func (r *Repository) SetInvoiceDocument(id, url string) error {
 	return r.mem.setInvoiceDocument(id, url)
 }
 
-func (r *Repository) pgListVisitReports(ctx context.Context, opts ListOpts) ([]models.VisitReport, int) {
+func (r *Repository) pgListVisitReports(ctx context.Context, opts ListOpts) ([]models.VisitReport, int, error) {
 	opts = defaultLimit(opts)
 	q := `SELECT id, rep_id, outlet_id, outcome, notes, lat, lng, created_at FROM dms_visit_reports WHERE ($1 = '' OR rep_id = $1) AND ($2 = '' OR outlet_id = $2) ORDER BY created_at DESC`
-	rows, err := r.pool.Query(ctx, q, opts.RepID, opts.OutletID)
-	if err != nil {
-		return nil, 0
-	}
-	defer rows.Close()
-	var all []models.VisitReport
-	for rows.Next() {
+	all, err := queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.VisitReport, error) {
 		var v models.VisitReport
-		if rows.Scan(&v.ID, &v.RepID, &v.OutletID, &v.Outcome, &v.Notes, &v.Lat, &v.Lng, &v.CreatedAt) == nil {
-			all = append(all, v)
-		}
-	}
-	return paginate(all, opts)
+		err := row.Scan(&v.ID, &v.RepID, &v.OutletID, &v.Outcome, &v.Notes, &v.Lat, &v.Lng, &v.CreatedAt)
+		return v, err
+	}, q, opts.RepID, opts.OutletID)
+	return pageOf(all, err, opts)
 }
 
 func (r *Repository) pgCompleteCheckIn(ctx context.Context, id string) (models.CheckIn, error) {
@@ -112,25 +109,35 @@ func (r *Repository) pgCompleteCheckIn(ctx context.Context, id string) (models.C
 	if err != nil {
 		return ci, err
 	}
-	_, _ = r.pool.Exec(ctx, `UPDATE dms_field_reps SET status = 'active' WHERE id = $1 AND status = 'clocked_in'`, ci.RepID)
+	if _, err := r.pool.Exec(ctx, `UPDATE dms_field_reps SET status = 'active' WHERE id = $1 AND status = 'clocked_in'`, ci.RepID); err != nil {
+		return ci, err
+	}
 	return ci, nil
 }
 
-func (r *Repository) pgCreateClaim(ctx context.Context, in models.ClaimInput) models.Claim {
-	id, _ := r.pgNextID(ctx, "CLM")
+func (r *Repository) pgCreateClaim(ctx context.Context, in models.ClaimInput) (models.Claim, error) {
+	id, err := r.pgNextID(ctx, "CLM")
+	if err != nil {
+		return models.Claim{}, err
+	}
 	c := models.Claim{
 		ID: id, OutletID: in.OutletID, Type: in.Type,
 		Status: "open", AmountUGX: in.AmountUGX, CreatedAt: now(),
 	}
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_claims (id, outlet_id, claim_type, status, amount_ugx, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6)`,
-		c.ID, c.OutletID, c.Type, c.Status, c.AmountUGX, c.CreatedAt)
-	return c
+		c.ID, c.OutletID, c.Type, c.Status, c.AmountUGX, c.CreatedAt); err != nil {
+		return models.Claim{}, err
+	}
+	return c, nil
 }
 
-func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionInput) models.Promotion {
-	id, _ := r.pgNextID(ctx, "TPM")
+func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionInput) (models.Promotion, error) {
+	id, err := r.pgNextID(ctx, "TPM")
+	if err != nil {
+		return models.Promotion{}, err
+	}
 	roi := in.ROI
 	if roi == 0 {
 		roi = 2.0
@@ -138,27 +145,46 @@ func (r *Repository) pgCreatePromotion(ctx context.Context, in models.PromotionI
 	p := models.Promotion{
 		ID: id, Name: in.Name, SKU: in.SKU, ROI: roi, Status: "active", Outlets: in.Outlets,
 	}
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_promotions (id, name, sku, roi, status, outlets) VALUES ($1,$2,$3,$4,$5,$6)`,
-		p.ID, p.Name, p.SKU, p.ROI, p.Status, p.Outlets)
-	return p
+	if _, err := r.pool.Exec(ctx, `INSERT INTO dms_promotions (id, name, sku, roi, status, outlets) VALUES ($1,$2,$3,$4,$5,$6)`,
+		p.ID, p.Name, p.SKU, p.ROI, p.Status, p.Outlets); err != nil {
+		return models.Promotion{}, err
+	}
+	return p, nil
 }
 
-func (r *Repository) pgCreateDispatch(ctx context.Context, in models.DispatchInput) models.Dispatch {
-	id, _ := r.pgNextID(ctx, "DXP")
+func (r *Repository) pgCreateDispatch(ctx context.Context, in models.DispatchInput) (models.Dispatch, error) {
 	eta := in.ETA
 	if eta == "" {
 		eta = "< 6h"
 	}
 	d := models.Dispatch{
-		ID: id, TruckID: in.TruckID, Driver: in.Driver,
+		TruckID: in.TruckID, Driver: in.Driver,
 		OrderIDs: in.OrderIDs, Status: "planned", ETA: eta, UpdatedAt: now(),
 	}
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_dispatches (id, truck_id, driver, status, eta, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt)
-	for _, oid := range in.OrderIDs {
-		_, _ = r.pool.Exec(ctx, `INSERT INTO dms_dispatch_orders (dispatch_id, order_id) VALUES ($1,$2)`, d.ID, oid)
+	// The id, the dispatch and its order links are saved together or not at
+	// all: a half-written dispatch with some of its orders missing would send
+	// a truck out short.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		id, err := pgNextIDOn(ctx, tx, "DXP")
+		if err != nil {
+			return err
+		}
+		d.ID = id
+		if _, err := tx.Exec(ctx, `INSERT INTO dms_dispatches (id, truck_id, driver, status, eta, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+			d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt); err != nil {
+			return err
+		}
+		for _, oid := range in.OrderIDs {
+			if _, err := tx.Exec(ctx, `INSERT INTO dms_dispatch_orders (dispatch_id, order_id) VALUES ($1,$2)`, d.ID, oid); err != nil {
+				return fmt.Errorf("link order %s: %w", oid, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return models.Dispatch{}, err
 	}
-	return d
+	return d, nil
 }
 
 // ---- Generic deletes -------------------------------------------------------
@@ -285,11 +311,9 @@ func (r *Repository) pgDeleteClaim(ctx context.Context, id string) error {
 }
 
 func (r *Repository) pgDeleteDispatch(ctx context.Context, id string) error {
-	if err := r.pgDelete(ctx, "dms_dispatches", id); err != nil {
-		return err
-	}
-	_, _ = r.pool.Exec(ctx, `DELETE FROM dms_dispatch_orders WHERE dispatch_id=$1`, id)
-	return nil
+	// dms_dispatch_orders.dispatch_id is ON DELETE CASCADE, so the order
+	// links go with the dispatch in the same statement.
+	return r.pgDelete(ctx, "dms_dispatches", id)
 }
 
 func (r *Repository) pgDeleteInvoice(ctx context.Context, id string) error {
@@ -377,26 +401,19 @@ func (r *Repository) pgPatchDispatch(ctx context.Context, id string, patch model
 	d.UpdatedAt = now()
 	_, err = r.pool.Exec(ctx, `UPDATE dms_dispatches SET truck_id=$2, driver=$3, status=$4, eta=$5, updated_at=$6 WHERE id=$1`,
 		d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt)
-	if err == nil {
-		d.OrderIDs = r.pgDispatchOrderIDs(ctx, d.ID)
+	if err != nil {
+		return d, err
 	}
+	d.OrderIDs, err = r.pgDispatchOrderIDs(ctx, d.ID)
 	return d, err
 }
 
-func (r *Repository) pgDispatchOrderIDs(ctx context.Context, dispatchID string) []string {
-	rows, err := r.pool.Query(ctx, `SELECT order_id FROM dms_dispatch_orders WHERE dispatch_id=$1`, dispatchID)
+func (r *Repository) pgDispatchOrderIDs(ctx context.Context, dispatchID string) ([]string, error) {
+	ids, err := queryAll(ctx, r.pool, pgx.RowTo[string], `SELECT order_id FROM dms_dispatch_orders WHERE dispatch_id=$1`, dispatchID)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("dispatch %s orders: %w", dispatchID, err)
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var oid string
-		if rows.Scan(&oid) == nil {
-			out = append(out, oid)
-		}
-	}
-	return out
+	return ids, nil
 }
 
 func (r *Repository) pgPatchInvoice(ctx context.Context, id string, patch models.InvoicePatch) (models.Invoice, error) {
@@ -418,11 +435,13 @@ func (r *Repository) pgPatchInvoice(ctx context.Context, id string, patch models
 	return inv, err
 }
 
-func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) models.ReportRun {
+func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) (models.ReportRun, error) {
 	name := strings.TrimSpace(in.Name)
 	page := "outlets"
 	if name == "" && in.TemplateID != "" {
-		_ = r.pool.QueryRow(ctx, `SELECT name, data_source FROM dms_report_templates WHERE id = $1`, in.TemplateID).Scan(&name, &page)
+		if err := r.pool.QueryRow(ctx, `SELECT name, data_source FROM dms_report_templates WHERE id = $1`, in.TemplateID).Scan(&name, &page); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return models.ReportRun{}, err
+		}
 	}
 	if name == "" {
 		name = "Custom report"
@@ -431,17 +450,27 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 		page = "outlets"
 	}
 	jobID := uuid.NewString()
-	_, _ = r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_report_jobs (id, name, template_id, status, email_to, created_at)
 		VALUES ($1,$2,$3,'running',$4,NOW())
-	`, jobID, name, in.TemplateID, in.EmailTo)
-	payload := r.pgExportPage(ctx, page, "json")
-	raw, _ := json.Marshal(payload)
-	_, _ = r.pool.Exec(ctx, `
+	`, jobID, name, in.TemplateID, in.EmailTo); err != nil {
+		return models.ReportRun{}, fmt.Errorf("record report job: %w", err)
+	}
+	payload, err := r.pgExportPage(ctx, page, "json")
+	if err != nil {
+		return models.ReportRun{}, fmt.Errorf("report %s rows: %w", jobID, err)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return models.ReportRun{}, fmt.Errorf("encode report %s: %w", jobID, err)
+	}
+	if _, err := r.pool.Exec(ctx, `
 		UPDATE dms_report_jobs
 		SET status = 'completed', row_count = $2, result = $3::jsonb, completed_at = NOW()
 		WHERE id = $1
-	`, jobID, payload.RowCount, raw)
+	`, jobID, payload.RowCount, raw); err != nil {
+		return models.ReportRun{}, fmt.Errorf("save report %s: %w", jobID, err)
+	}
 	msg := fmt.Sprintf("Report generated (%d rows)", payload.RowCount)
 	if strings.TrimSpace(in.EmailTo) != "" {
 		// The handler dispatches the mail (a link to this run) once the job
@@ -453,51 +482,68 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 	return models.ReportRun{
 		JobID: jobID, Name: name, Status: "completed",
 		RowCount: payload.RowCount, Message: msg,
-	}
+	}, nil
 }
 
-func (r *Repository) pgExportPage(ctx context.Context, page, format string) models.ExportPayload {
+func (r *Repository) pgExportPage(ctx context.Context, page, format string) (models.ExportPayload, error) {
 	if format == "" {
 		format = "json"
 	}
-	rows := r.pgExportRows(ctx, page)
+	rows, err := r.pgExportRows(ctx, page)
+	if err != nil {
+		return models.ExportPayload{}, err
+	}
 	return models.ExportPayload{
 		Page: page, Format: format, GeneratedAt: now(),
 		RowCount: len(rows), Rows: rows,
-	}
+	}, nil
 }
 
-func (r *Repository) pgExportRows(ctx context.Context, page string) []map[string]any {
+// pgExportRows is the rows of one exportable page. A failed read is an error,
+// not an empty export that looks like a page with no records.
+func (r *Repository) pgExportRows(ctx context.Context, page string) ([]map[string]any, error) {
 	switch page {
 	case "outlets":
-		items, _ := r.pgListOutlets(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListOutlets(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, o := range items {
 			out = append(out, map[string]any{"id": o.ID, "name": o.Name, "channel": o.Channel, "status": o.Status})
 		}
-		return out
+		return out, nil
 	case "orders":
-		items, _ := r.pgListOrders(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListOrders(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, o := range items {
 			out = append(out, map[string]any{"id": o.ID, "outlet": o.OutletName, "status": o.Status, "amountUgx": o.AmountUGX})
 		}
-		return out
+		return out, nil
 	case "invoices":
-		items, _ := r.pgListInvoices(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListInvoices(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, inv := range items {
 			out = append(out, map[string]any{"id": inv.ID, "distributor": inv.Distributor, "amountUgx": inv.AmountUGX, "status": inv.Status})
 		}
-		return out
+		return out, nil
 	case "network":
-		items, _ := r.pgListDistributors(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListDistributors(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, d := range items {
 			out = append(out, map[string]any{"id": d.ID, "name": d.Name, "region": d.Region, "revenueUgx": d.RevenueUGX})
 		}
-		return out
+		return out, nil
 	default:
-		return []map[string]any{{"page": page, "note": fmt.Sprintf("export snapshot for %s", page)}}
+		return []map[string]any{{"page": page, "note": fmt.Sprintf("export snapshot for %s", page)}}, nil
 	}
 }

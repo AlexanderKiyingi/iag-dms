@@ -34,10 +34,20 @@ func (h *API) Ready(c *gin.Context) {
 }
 
 func (h *API) Overview(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.Overview())
+	v, err := h.Repo.Overview()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) Search(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "18"))
-	c.JSON(http.StatusOK, gin.H{"results": h.Repo.Search(c.Query("q"), limit)})
+	results, err := h.Repo.Search(c.Query("q"), limit)
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"results": results})
 }

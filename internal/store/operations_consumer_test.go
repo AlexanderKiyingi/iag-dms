@@ -35,7 +35,7 @@ func TestEnsureVanLoadFromPickIdempotent(t *testing.T) {
 	if err := r.ensureVanLoadFromPick(ctx, "evt-2", "PICK-100", "SO-9", data); err != nil {
 		t.Fatal(err)
 	}
-	loads, _ := r.ListVanLoads(DocFilter{Limit: 100})
+	loads, _, _ := r.ListVanLoads(DocFilter{Limit: 100})
 	var matched []models.VanLoad
 	for _, load := range loads {
 		if load.SourcePickListID == "PICK-100" {
@@ -57,7 +57,7 @@ func TestEnsureVanLoadFromPickPendingVehicle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	loads, _ := r.ListVanLoads(DocFilter{Limit: 100})
+	loads, _, _ := r.ListVanLoads(DocFilter{Limit: 100})
 	found := false
 	for _, load := range loads {
 		if load.SourcePickListID == "PICK-200" {

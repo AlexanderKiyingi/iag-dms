@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/iag/dms/backend/internal/models"
 )
@@ -21,16 +24,20 @@ func (r *Repository) GetAttachment(id string) (models.Attachment, error) {
 	return r.mem.getAttachment(id)
 }
 
-func (r *Repository) ListAttachments(ownerType, ownerID string) []models.Attachment {
+func (r *Repository) ListAttachments(ownerType, ownerID string) ([]models.Attachment, error) {
 	if r.pool != nil {
 		return r.pgListAttachments(r.bg(), ownerType, ownerID)
 	}
-	return r.mem.listAttachments(ownerType, ownerID)
+	return r.mem.listAttachments(ownerType, ownerID), nil
 }
 
 func (r *Repository) pgCreateAttachment(ctx context.Context, a models.Attachment) (models.Attachment, error) {
 	if a.ID == "" {
-		a.ID, _ = r.pgNextID(ctx, "ATT")
+		id, err := r.pgNextID(ctx, "ATT")
+		if err != nil {
+			return models.Attachment{}, err
+		}
+		a.ID = id
 	}
 	a.CreatedAt = now()
 	_, err := r.pool.Exec(ctx, `
@@ -46,30 +53,22 @@ func (r *Repository) pgGetAttachment(ctx context.Context, id string) (models.Att
 		SELECT id, owner_type, owner_id, filename, content_type, size_bytes, storage_key, uploaded_by, created_at
 		FROM dms_attachments WHERE id=$1`, id).
 		Scan(&a.ID, &a.OwnerType, &a.OwnerID, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey, &a.UploadedBy, &a.CreatedAt)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
-	return a, nil
+	return a, err
 }
 
-func (r *Repository) pgListAttachments(ctx context.Context, ownerType, ownerID string) []models.Attachment {
-	rows, err := r.pool.Query(ctx, `
+func (r *Repository) pgListAttachments(ctx context.Context, ownerType, ownerID string) ([]models.Attachment, error) {
+	return queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.Attachment, error) {
+		var a models.Attachment
+		err := row.Scan(&a.ID, &a.OwnerType, &a.OwnerID, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey, &a.UploadedBy, &a.CreatedAt)
+		return a, err
+	}, `
 		SELECT id, owner_type, owner_id, filename, content_type, size_bytes, storage_key, uploaded_by, created_at
 		FROM dms_attachments
 		WHERE ($1='' OR owner_type=$1) AND ($2='' OR owner_id=$2)
 		ORDER BY created_at DESC`, ownerType, ownerID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []models.Attachment
-	for rows.Next() {
-		var a models.Attachment
-		if rows.Scan(&a.ID, &a.OwnerType, &a.OwnerID, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey, &a.UploadedBy, &a.CreatedAt) == nil {
-			out = append(out, a)
-		}
-	}
-	return out
 }
 
 func (m *memoryState) createAttachment(a models.Attachment) (models.Attachment, error) {

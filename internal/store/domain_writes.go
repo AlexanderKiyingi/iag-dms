@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/iag/dms/backend/internal/models"
 )
@@ -12,11 +15,11 @@ import (
 // Journey assignments
 // ============================================================================
 
-func (r *Repository) ListJourneyAssignments(repID, date string) []models.JourneyAssignment {
+func (r *Repository) ListJourneyAssignments(repID, date string) ([]models.JourneyAssignment, error) {
 	if r.pool != nil {
 		return r.pgListJourneyAssignments(r.bg(), repID, date)
 	}
-	return r.mem.listJourneyAssignments(repID, date)
+	return r.mem.listJourneyAssignments(repID, date), nil
 }
 
 func (r *Repository) CreateJourneyAssignment(in models.JourneyAssignmentInput) (models.JourneyAssignment, error) {
@@ -40,32 +43,27 @@ func (r *Repository) DeleteJourneyAssignment(id string) error {
 	return r.mem.deleteJourneyAssignment(id)
 }
 
-func (r *Repository) pgListJourneyAssignments(ctx context.Context, repID, date string) []models.JourneyAssignment {
-	rows, err := r.pool.Query(ctx, `
+func (r *Repository) pgListJourneyAssignments(ctx context.Context, repID, date string) ([]models.JourneyAssignment, error) {
+	return queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.JourneyAssignment, error) {
+		var a models.JourneyAssignment
+		err := row.Scan(&a.ID, &a.RepID, &a.Date, &a.BeatID, &a.Seq, &a.Status)
+		return a, err
+	}, `
 		SELECT id, rep_id, to_char(date,'YYYY-MM-DD'), beat_id, seq, status
 		FROM dms_journey_assignments
 		WHERE ($1 = '' OR rep_id = $1) AND ($2 = '' OR date = $2::date)
 		ORDER BY date, seq`, repID, date)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []models.JourneyAssignment
-	for rows.Next() {
-		var a models.JourneyAssignment
-		if rows.Scan(&a.ID, &a.RepID, &a.Date, &a.BeatID, &a.Seq, &a.Status) == nil {
-			out = append(out, a)
-		}
-	}
-	return out
 }
 
 func (r *Repository) pgCreateJourneyAssignment(ctx context.Context, in models.JourneyAssignmentInput) (models.JourneyAssignment, error) {
-	id, _ := r.pgNextID(ctx, "JNY")
+	id, err := r.pgNextID(ctx, "JNY")
+	if err != nil {
+		return models.JourneyAssignment{}, err
+	}
 	a := models.JourneyAssignment{
 		ID: id, RepID: in.RepID, Date: in.Date, BeatID: in.BeatID, Seq: in.Seq, Status: "planned",
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO dms_journey_assignments (id, rep_id, date, beat_id, seq, status)
 		VALUES ($1,$2,$3::date,$4,$5,$6)`,
 		a.ID, a.RepID, a.Date, a.BeatID, a.Seq, a.Status)
@@ -78,8 +76,11 @@ func (r *Repository) pgPatchJourneyAssignment(ctx context.Context, id string, pa
 		SELECT id, rep_id, to_char(date,'YYYY-MM-DD'), beat_id, seq, status
 		FROM dms_journey_assignments WHERE id=$1`, id).
 		Scan(&a.ID, &a.RepID, &a.Date, &a.BeatID, &a.Seq, &a.Status)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
+	}
+	if err != nil {
+		return a, err
 	}
 	if patch.BeatID != "" {
 		a.BeatID = patch.BeatID
@@ -181,11 +182,11 @@ func (r *Repository) ApprovePricing(id, actor string) (models.PricingTemplate, e
 	return r.mem.approvePricing(id, actor)
 }
 
-func (r *Repository) ListPricingVersions(templateID string) []models.PricingVersion {
+func (r *Repository) ListPricingVersions(templateID string) ([]models.PricingVersion, error) {
 	if r.pool != nil {
 		return r.pgListPricingVersions(r.bg(), templateID)
 	}
-	return r.mem.listPricingVersions(templateID)
+	return r.mem.listPricingVersions(templateID), nil
 }
 
 func nextVersion(prev string) string {
@@ -198,28 +199,41 @@ func nextVersion(prev string) string {
 }
 
 func (r *Repository) pgCreatePricing(ctx context.Context, in models.PricingInput, actor string) (models.PricingTemplate, error) {
-	id, _ := r.pgNextID(ctx, "PRC")
 	currency := in.Currency
 	if currency == "" {
 		currency = "UGX"
 	}
-	p := models.PricingTemplate{ID: id, Name: in.Name, Channel: in.Channel, Version: "v1", Currency: currency, Status: "draft"}
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO dms_pricing_templates (id, name, channel, version, currency, status, created_by, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'draft',$6,NOW())`,
-		p.ID, p.Name, p.Channel, p.Version, p.Currency, actor)
-	if err == nil {
-		r.pgInsertPricingVersion(ctx, p.ID, p.Version, actor)
+	p := models.PricingTemplate{Name: in.Name, Channel: in.Channel, Version: "v1", Currency: currency, Status: "draft"}
+	// The template and its first version row are saved together or not at all.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		id, err := pgNextIDOn(ctx, tx, "PRC")
+		if err != nil {
+			return err
+		}
+		p.ID = id
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO dms_pricing_templates (id, name, channel, version, currency, status, created_by, updated_at)
+			VALUES ($1,$2,$3,$4,$5,'draft',$6,NOW())`,
+			p.ID, p.Name, p.Channel, p.Version, p.Currency, actor); err != nil {
+			return err
+		}
+		return pgInsertPricingVersion(ctx, tx, p.ID, p.Version, actor)
+	})
+	if err != nil {
+		return models.PricingTemplate{}, err
 	}
-	return p, err
+	return p, nil
 }
 
 func (r *Repository) pgPatchPricing(ctx context.Context, id string, patch models.PricingPatch, actor string) (models.PricingTemplate, error) {
 	var p models.PricingTemplate
 	err := r.pool.QueryRow(ctx, `SELECT id, name, channel, version, currency, COALESCE(status,'draft') FROM dms_pricing_templates WHERE id=$1`, id).
 		Scan(&p.ID, &p.Name, &p.Channel, &p.Version, &p.Currency, &p.Status)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
 	}
 	if patch.Name != "" {
 		p.Name = patch.Name
@@ -238,11 +252,14 @@ func (r *Repository) pgPatchPricing(ctx context.Context, id string, patch models
 	if patch.Status == "" {
 		p.Status = "draft"
 	}
-	_, err = r.pool.Exec(ctx, `UPDATE dms_pricing_templates SET name=$2, channel=$3, currency=$4, version=$5, status=$6, updated_at=NOW() WHERE id=$1`,
-		p.ID, p.Name, p.Channel, p.Currency, p.Version, p.Status)
-	if err == nil {
-		r.pgInsertPricingVersion(ctx, p.ID, p.Version, actor)
-	}
+	// The edit and its version row are saved together or not at all.
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE dms_pricing_templates SET name=$2, channel=$3, currency=$4, version=$5, status=$6, updated_at=NOW() WHERE id=$1`,
+			p.ID, p.Name, p.Channel, p.Currency, p.Version, p.Status); err != nil {
+			return err
+		}
+		return pgInsertPricingVersion(ctx, tx, p.ID, p.Version, actor)
+	})
 	return p, err
 }
 
@@ -255,31 +272,29 @@ func (r *Repository) pgApprovePricing(ctx context.Context, id, actor string) (mo
 		return models.PricingTemplate{}, ErrNotFound
 	}
 	var p models.PricingTemplate
-	_ = r.pool.QueryRow(ctx, `SELECT id, name, channel, version, currency, status FROM dms_pricing_templates WHERE id=$1`, id).
+	err = r.pool.QueryRow(ctx, `SELECT id, name, channel, version, currency, status FROM dms_pricing_templates WHERE id=$1`, id).
 		Scan(&p.ID, &p.Name, &p.Channel, &p.Version, &p.Currency, &p.Status)
-	return p, nil
+	return p, err
 }
 
-func (r *Repository) pgInsertPricingVersion(ctx context.Context, templateID, version, actor string) {
-	vid, _ := r.pgNextID(ctx, "PRV")
-	_, _ = r.pool.Exec(ctx, `INSERT INTO dms_pricing_versions (id, template_id, version, created_by) VALUES ($1,$2,$3,$4)`,
-		vid, templateID, version, actor)
-}
-
-func (r *Repository) pgListPricingVersions(ctx context.Context, templateID string) []models.PricingVersion {
-	rows, err := r.pool.Query(ctx, `SELECT id, template_id, version, created_by, created_at FROM dms_pricing_versions WHERE template_id=$1 ORDER BY created_at DESC`, templateID)
+func pgInsertPricingVersion(ctx context.Context, q dbtx, templateID, version, actor string) error {
+	vid, err := pgNextIDOn(ctx, q, "PRV")
 	if err != nil {
-		return nil
+		return err
 	}
-	defer rows.Close()
-	var out []models.PricingVersion
-	for rows.Next() {
+	if _, err := q.Exec(ctx, `INSERT INTO dms_pricing_versions (id, template_id, version, created_by) VALUES ($1,$2,$3,$4)`,
+		vid, templateID, version, actor); err != nil {
+		return fmt.Errorf("record pricing version: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) pgListPricingVersions(ctx context.Context, templateID string) ([]models.PricingVersion, error) {
+	return queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.PricingVersion, error) {
 		var v models.PricingVersion
-		if rows.Scan(&v.ID, &v.TemplateID, &v.Version, &v.CreatedBy, &v.CreatedAt) == nil {
-			out = append(out, v)
-		}
-	}
-	return out
+		err := row.Scan(&v.ID, &v.TemplateID, &v.Version, &v.CreatedBy, &v.CreatedAt)
+		return v, err
+	}, `SELECT id, template_id, version, created_by, created_at FROM dms_pricing_versions WHERE template_id=$1 ORDER BY created_at DESC`, templateID)
 }
 
 func (m *memoryState) createPricing(in models.PricingInput, actor string) (models.PricingTemplate, error) {
@@ -358,11 +373,11 @@ func (m *memoryState) listPricingVersions(templateID string) []models.PricingVer
 // Report schedules
 // ============================================================================
 
-func (r *Repository) ListReportSchedules() []models.ReportSchedule {
+func (r *Repository) ListReportSchedules() ([]models.ReportSchedule, error) {
 	if r.pool != nil {
 		return r.pgListReportSchedules(r.bg())
 	}
-	return r.mem.listReportSchedules()
+	return r.mem.listReportSchedules(), nil
 }
 
 func (r *Repository) CreateReportSchedule(in models.ReportScheduleInput) (models.ReportSchedule, error) {
@@ -381,9 +396,9 @@ func (r *Repository) DeleteReportSchedule(id string) error {
 
 // DueReportSchedules returns active schedules whose next_run_at has passed and
 // advances their next_run_at by 24h. Postgres-only; memory mode returns nil.
-func (r *Repository) DueReportSchedules() []models.ReportSchedule {
+func (r *Repository) DueReportSchedules() ([]models.ReportSchedule, error) {
 	if r.pool == nil {
-		return nil
+		return nil, nil
 	}
 	ctx := r.bg()
 	// Claim and return in one statement. Selecting the due rows and advancing
@@ -405,17 +420,17 @@ func (r *Repository) DueReportSchedules() []models.ReportSchedule {
 		)
 		RETURNING id, template_id, name, cron, channel, recipient, active`)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("claim due report schedules: %w", err)
 	}
-	defer rows.Close()
-	var due []models.ReportSchedule
-	for rows.Next() {
+	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (models.ReportSchedule, error) {
 		var s models.ReportSchedule
-		if rows.Scan(&s.ID, &s.TemplateID, &s.Name, &s.Cron, &s.Channel, &s.Recipient, &s.Active) == nil {
-			due = append(due, s)
-		}
+		err := row.Scan(&s.ID, &s.TemplateID, &s.Name, &s.Cron, &s.Channel, &s.Recipient, &s.Active)
+		return s, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim due report schedules: %w", err)
 	}
-	return due
+	return due, nil
 }
 
 func scanSchedule(rows interface {
@@ -428,25 +443,19 @@ func scanSchedule(rows interface {
 	return s, err
 }
 
-func (r *Repository) pgListReportSchedules(ctx context.Context) []models.ReportSchedule {
-	rows, err := r.pool.Query(ctx, `
+func (r *Repository) pgListReportSchedules(ctx context.Context) ([]models.ReportSchedule, error) {
+	return queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.ReportSchedule, error) {
+		return scanSchedule(row)
+	}, `
 		SELECT id, template_id, name, cron, channel, recipient, active, last_run_at, next_run_at
 		FROM dms_report_schedules ORDER BY created_at DESC`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []models.ReportSchedule
-	for rows.Next() {
-		if s, err := scanSchedule(rows); err == nil {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 func (r *Repository) pgCreateReportSchedule(ctx context.Context, in models.ReportScheduleInput) (models.ReportSchedule, error) {
-	id, _ := r.pgNextID(ctx, "SCH")
+	id, err := r.pgNextID(ctx, "SCH")
+	if err != nil {
+		return models.ReportSchedule{}, err
+	}
 	channel := in.Channel
 	if channel == "" {
 		channel = "email"
@@ -455,7 +464,7 @@ func (r *Repository) pgCreateReportSchedule(ctx context.Context, in models.Repor
 		ID: id, TemplateID: in.TemplateID, Name: in.Name, Cron: in.Cron,
 		Channel: channel, Recipient: in.Recipient, Active: true,
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err = r.pool.Exec(ctx, `
 		INSERT INTO dms_report_schedules (id, template_id, name, cron, channel, recipient, active)
 		VALUES ($1,$2,$3,$4,$5,$6,true)`,
 		s.ID, s.TemplateID, s.Name, s.Cron, s.Channel, s.Recipient)

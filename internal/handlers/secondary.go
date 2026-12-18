@@ -68,14 +68,18 @@ func bindDoc[T any](c *gin.Context) (T, bool) {
 // ---- van loads --------------------------------------------------------------
 
 func (h *API) ListVanLoads(c *gin.Context) {
-	items, total := h.Repo.ListVanLoads(store.VanLoadTripFilter(docFilter(c), c.Query("fleet_trip_ref")))
+	items, total, err := h.Repo.ListVanLoads(store.VanLoadTripFilter(docFilter(c), c.Query("fleet_trip_ref")))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) GetVanLoad(c *gin.Context) {
 	item, err := h.Repo.GetVanLoad(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -118,14 +122,18 @@ func (h *API) DeleteVanLoad(c *gin.Context) {
 // ---- secondary invoices -----------------------------------------------------
 
 func (h *API) ListSecondaryInvoices(c *gin.Context) {
-	items, total := h.Repo.ListSecondaryInvoices(docFilter(c))
+	items, total, err := h.Repo.ListSecondaryInvoices(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) GetSecondaryInvoice(c *gin.Context) {
 	item, err := h.Repo.GetSecondaryInvoice(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -188,7 +196,11 @@ func (h *API) DeleteSecondaryInvoice(c *gin.Context) {
 // ---- collections ------------------------------------------------------------
 
 func (h *API) ListCollections(c *gin.Context) {
-	items, total := h.Repo.ListCollections(docFilter(c))
+	items, total, err := h.Repo.ListCollections(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -230,7 +242,11 @@ func (h *API) DeleteCollection(c *gin.Context) {
 // ---- outlet returns ---------------------------------------------------------
 
 func (h *API) ListOutletReturns(c *gin.Context) {
-	items, total := h.Repo.ListOutletReturns(docFilter(c))
+	items, total, err := h.Repo.ListOutletReturns(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -274,7 +290,11 @@ func (h *API) DeleteOutletReturn(c *gin.Context) {
 // ---- van reconciliations ----------------------------------------------------
 
 func (h *API) ListVanRecons(c *gin.Context) {
-	items, total := h.Repo.ListVanRecons(docFilter(c))
+	items, total, err := h.Repo.ListVanRecons(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -314,7 +334,11 @@ func (h *API) DeleteVanRecon(c *gin.Context) {
 // ---- schemes ----------------------------------------------------------------
 
 func (h *API) ListSchemes(c *gin.Context) {
-	items, total := h.Repo.ListSchemes(docFilter(c))
+	items, total, err := h.Repo.ListSchemes(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -353,7 +377,11 @@ func (h *API) DeleteScheme(c *gin.Context) {
 // ---- rep targets ------------------------------------------------------------
 
 func (h *API) ListRepTargets(c *gin.Context) {
-	items, total := h.Repo.ListRepTargets(docFilter(c))
+	items, total, err := h.Repo.ListRepTargets(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -392,7 +420,11 @@ func (h *API) DeleteRepTarget(c *gin.Context) {
 // ---- damage claims ----------------------------------------------------------
 
 func (h *API) ListDamageClaims(c *gin.Context) {
-	items, total := h.Repo.ListDamageClaims(docFilter(c))
+	items, total, err := h.Repo.ListDamageClaims(docFilter(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 

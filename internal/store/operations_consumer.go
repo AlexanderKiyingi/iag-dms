@@ -55,7 +55,12 @@ func (r *Repository) applyWarehousePickConfirmed(ctx context.Context, eventID st
 // Vehicle may be pending-assign when the pick event has no plate — ops fill it
 // before the van leaves. This is the pick→van bridge without a full GI ledger.
 func (r *Repository) ensureVanLoadFromPick(ctx context.Context, eventID, pickID, orderRef string, data map[string]any) error {
-	existing, _ := r.ListVanLoads(DocFilter{Limit: 5000})
+	// A failed read must not be taken for "no van load yet": that would load
+	// the same pick twice. The event is retried instead.
+	existing, _, err := r.ListVanLoads(DocFilter{Limit: 5000})
+	if err != nil {
+		return err
+	}
 	for _, load := range existing {
 		if strings.EqualFold(strings.TrimSpace(load.SourcePickListID), pickID) {
 			return nil

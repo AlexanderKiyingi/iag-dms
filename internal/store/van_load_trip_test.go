@@ -4,15 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/iag/dms/backend/db"
-	"github.com/iag/dms/backend/internal/migrate"
 	"github.com/iag/dms/backend/internal/models"
 )
 
@@ -34,15 +29,15 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 		t.Fatalf("created ref = %q", a.FleetTripRef)
 	}
 
-	got, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA))
+	got, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA))
 	if total != 1 || got[0].ID != a.ID {
 		t.Fatalf("filter by trip: %d rows %+v", total, got)
 	}
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, "nope-"+sfx)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, "nope-"+sfx)); total != 0 {
 		t.Fatalf("unknown trip matched %d rows", total)
 	}
 	// Filter combines with the others.
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{Status: "returned"}, tripA)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{Status: "returned"}, tripA)); total != 0 {
 		t.Fatalf("status+trip matched %d rows", total)
 	}
 
@@ -64,7 +59,7 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 	if _, err := r.UpdateVanLoad(b.ID, edit, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripB)); total != 1 || got[0].ID != b.ID {
+	if got, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripB)); total != 1 || got[0].ID != b.ID {
 		t.Fatalf("filter after set: %d %+v", total, got)
 	}
 
@@ -74,7 +69,7 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 	if upd, err := r.UpdateVanLoad(a.ID, edit, true); err != nil || upd.FleetTripRef != "" {
 		t.Fatalf("clear: %v %q", err, upd.FleetTripRef)
 	}
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA)); total != 0 {
 		t.Fatalf("cleared ref still matched %d rows", total)
 	}
 }
@@ -105,19 +100,10 @@ func TestVanLoadTripFilterBlankIsNoFilter(t *testing.T) {
 // Postgres path: the fleet_trip_ref column is written on insert/update and the
 // list filter reads it.
 func TestVanLoadFleetTripPostgres(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
+	// testPool connects the way the service does (search_path dms, public);
+	// a bare pgxpool.New finds none of the dms tables.
+	pool := testPool(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
-	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	r := New(pool)
 	sfx := fmt.Sprint(time.Now().UnixNano())
 	checkTripFilterAndMerge(t, r, sfx)

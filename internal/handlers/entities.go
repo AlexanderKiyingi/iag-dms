@@ -18,14 +18,18 @@ import (
 )
 
 func (h *API) ListDistributors(c *gin.Context) {
-	items, total := h.Repo.ListDistributors(listOpts(c))
+	items, total, err := h.Repo.ListDistributors(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) GetDistributor(c *gin.Context) {
 	item, err := h.Repo.GetDistributor(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -52,18 +56,27 @@ func (h *API) CreateDistributor(c *gin.Context) {
 }
 
 func (h *API) ListOutlets(c *gin.Context) {
-	items, total := h.Repo.ListOutlets(listOpts(c))
+	items, total, err := h.Repo.ListOutlets(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) OutletStats(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.OutletStats())
+	v, err := h.Repo.OutletStats()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) GetOutlet(c *gin.Context) {
 	item, err := h.Repo.GetOutlet(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -90,18 +103,41 @@ func (h *API) CreateOutlet(c *gin.Context) {
 }
 
 func (h *API) ListOrders(c *gin.Context) {
-	items, total := h.Repo.ListOrders(listOpts(c))
+	items, total, err := h.Repo.ListOrders(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) OrdersBoard(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"columns": h.Repo.OrdersBoard(), "stats": h.Repo.OrdersStats()})
+	columns, err := h.Repo.OrdersBoard()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	stats, err := h.Repo.OrdersStats()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"columns": columns, "stats": stats})
+}
+
+func (h *API) OrdersStats(c *gin.Context) {
+	stats, err := h.Repo.OrdersStats()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, stats)
 }
 
 func (h *API) GetOrder(c *gin.Context) {
 	item, err := h.Repo.GetOrder(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -113,7 +149,11 @@ func (h *API) CreateOrder(c *gin.Context) {
 		badRequest(c, "outletId is required")
 		return
 	}
-	o := h.Repo.CreateOrder(in)
+	o, err := h.Repo.CreateOrder(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.order.created", gin.H{"id": o.ID, "status": o.Status})
 	// Notify the ops/sales desk when a new distribution order is placed.
 	if recipient := events.DefaultNotifyRecipient(); recipient != "" && h.Events != nil {
@@ -149,35 +189,57 @@ func (h *API) PatchOrderStatus(c *gin.Context) {
 }
 
 func (h *API) ListBeats(c *gin.Context) {
-	items, total := h.Repo.ListBeats(listOpts(c))
+	items, total, err := h.Repo.ListBeats(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) RoutesStats(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.RoutesStats())
+	v, err := h.Repo.RoutesStats()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) GetBeat(c *gin.Context) {
 	item, err := h.Repo.GetBeat(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	c.JSON(http.StatusOK, item)
 }
 
 func (h *API) ListReps(c *gin.Context) {
-	items, total := h.Repo.ListReps(listOpts(c))
+	items, total, err := h.Repo.ListReps(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) ListCheckIns(c *gin.Context) {
-	items, total := h.Repo.ListCheckIns(listOpts(c))
+	items, total, err := h.Repo.ListCheckIns(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) CheckInStats(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.CheckInStats())
+	v, err := h.Repo.CheckInStats()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) CreateCheckIn(c *gin.Context) {
@@ -186,7 +248,11 @@ func (h *API) CreateCheckIn(c *gin.Context) {
 		badRequest(c, "repId and outletId are required")
 		return
 	}
-	ci := h.Repo.CreateCheckIn(in)
+	ci, err := h.Repo.CreateCheckIn(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.checkin.created", gin.H{"id": ci.ID, "repId": ci.RepID})
 	h.recordAudit(c, "CreateCheckIn", store.AuditDetail("check-in", ci.ID, "created"))
 	c.JSON(http.StatusCreated, ci)
@@ -198,7 +264,11 @@ func (h *API) CreateVisitReport(c *gin.Context) {
 		badRequest(c, "repId and outletId are required")
 		return
 	}
-	v := h.Repo.CreateVisitReport(in)
+	v, err := h.Repo.CreateVisitReport(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.visit.reported", gin.H{"id": v.ID, "outcome": v.Outcome})
 	h.recordAudit(c, "CreateVisitReport", store.AuditDetail("visit-report", v.ID, "created"))
 	c.JSON(http.StatusCreated, v)
@@ -206,31 +276,56 @@ func (h *API) CreateVisitReport(c *gin.Context) {
 
 func (h *API) Journey(c *gin.Context) {
 	repID := c.DefaultQuery("repId", "FF-04")
-	c.JSON(http.StatusOK, h.Repo.Journey(repID))
+	v, err := h.Repo.Journey(repID)
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) ListPromotions(c *gin.Context) {
-	items, total := h.Repo.ListPromotions(listOpts(c))
+	items, total, err := h.Repo.ListPromotions(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) ListClaims(c *gin.Context) {
-	items, total := h.Repo.ListClaims(listOpts(c))
+	items, total, err := h.Repo.ListClaims(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) ListDispatches(c *gin.Context) {
-	items, total := h.Repo.ListDispatches(listOpts(c))
+	items, total, err := h.Repo.ListDispatches(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) ListStock(c *gin.Context) {
-	items, total := h.Repo.ListStock(listOpts(c))
+	items, total, err := h.Repo.ListStock(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) ListSKUs(c *gin.Context) {
-	items, total := h.Repo.ListSKUs(listOpts(c))
+	items, total, err := h.Repo.ListSKUs(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -253,8 +348,15 @@ func (h *API) ListInvoices(c *gin.Context) {
 			paginated(c, out, len(out))
 			return
 		}
+		// Falling back to the local ledger is by design; the reason is logged
+		// so a finance outage is visible rather than silently served stale.
+		slog.WarnContext(c.Request.Context(), "dms: finance invoices unavailable, serving local ledger", "err", err)
 	}
-	items, total := h.Repo.ListInvoices(listOpts(c))
+	items, total, err := h.Repo.ListInvoices(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -264,7 +366,11 @@ func (h *API) CreateInvoice(c *gin.Context) {
 		badRequest(c, "distributorId is required")
 		return
 	}
-	inv := h.Repo.CreateInvoice(in)
+	inv, err := h.Repo.CreateInvoice(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 
 	// Finance is the system of record for invoices. When wired, push the
 	// invoice upstream so the number we return — and every subsequent
@@ -303,19 +409,33 @@ func (h *API) CreateInvoice(c *gin.Context) {
 
 func (h *API) FinanceSummary(c *gin.Context) {
 	if h.Finance != nil && h.Finance.Enabled() {
-		if s, err := h.Finance.Summary(c.Request.Context()); err == nil {
+		s, err := h.Finance.Summary(c.Request.Context())
+		if err != nil {
+			slog.WarnContext(c.Request.Context(), "dms: finance summary unavailable, serving local ledger", "err", err)
+		}
+		if err == nil {
 			// Finance owns AR/overdue/collected. It does not expose DSO, so
 			// derive that from the local invoice ledger rather than reporting 0.
+			local, err := h.Repo.FinanceSummary()
+			if err != nil {
+				writeStoreErr(c, err, loadFailed)
+				return
+			}
 			c.JSON(http.StatusOK, models.FinanceSummary{
 				ARBalanceUGX: parseAmountUGX(s.ARBalance),
 				OverdueUGX:   parseAmountUGX(s.Overdue),
 				CollectedUGX: parseAmountUGX(s.Collected),
-				DSODays:      h.Repo.FinanceSummary().DSODays,
+				DSODays:      local.DSODays,
 			})
 			return
 		}
 	}
-	c.JSON(http.StatusOK, h.Repo.FinanceSummary())
+	v, err := h.Repo.FinanceSummary()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func parseAmountUGX(raw string) float64 {
@@ -325,37 +445,74 @@ func parseAmountUGX(raw string) float64 {
 }
 
 func (h *API) ListPricing(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"items": h.Repo.ListPricing()})
+	v, err := h.Repo.ListPricing()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": v})
 }
 
 func (h *API) ListReports(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"items": h.Repo.ListReports()})
+	v, err := h.Repo.ListReports()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": v})
 }
 
 func (h *API) ListExecution(c *gin.Context) {
-	items, total := h.Repo.ListExecution(listOpts(c))
+	items, total, err := h.Repo.ListExecution(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
 func (h *API) KPIBoard(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.KPIBoard())
+	v, err := h.Repo.KPIBoard()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) Analytics(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.Analytics())
+	v, err := h.Repo.Analytics()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) Forecast(c *gin.Context) {
-	c.JSON(http.StatusOK, h.Repo.Forecast(c.Query("sku")))
+	v, err := h.Repo.Forecast(c.Query("sku"))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, v)
 }
 
 func (h *API) publish(c *gin.Context, eventType string, data any) {
 	if h.Events == nil || !h.Events.Enabled() {
 		return
 	}
-	_ = h.Events.Publish(c.Request.Context(), eventType, data)
+	// Best-effort: the write is saved; a lost event is logged, not returned.
+	if err := h.Events.Publish(c.Request.Context(), eventType, data); err != nil {
+		slog.ErrorContext(c.Request.Context(), "dms: event not published", "type", eventType, "err", err)
+	}
 }
 
 func (h *API) Notifications(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"items": h.Repo.Overview().Alerts})
+	v, err := h.Repo.Overview()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": v.Alerts})
 }

@@ -99,9 +99,7 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.PATCH("/outlets/:id", auth.RequirePerm("dms.manage_outlets"), api.PatchOutlet)
 	v1.DELETE("/outlets/:id", auth.RequirePerm("dms.manage_outlets"), api.DeleteOutlet)
 
-	v1.GET("/orders/stats", auth.RequirePerm("dms.view_orders"), func(c *gin.Context) {
-		c.JSON(http.StatusOK, api.Repo.OrdersStats())
-	})
+	v1.GET("/orders/stats", auth.RequirePerm("dms.view_orders"), api.OrdersStats)
 	v1.GET("/orders/board", auth.RequirePerm("dms.view_orders"), api.OrdersBoard)
 	v1.GET("/orders", auth.RequirePerm("dms.view_orders"), api.ListOrders)
 	v1.POST("/orders", auth.RequirePerm("dms.manage_orders"), api.CreateOrder)

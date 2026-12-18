@@ -9,11 +9,12 @@ import (
 
 func (r *Repository) bg() context.Context { return context.Background() }
 
-func (r *Repository) ListDistributors(opts ListOpts) ([]models.Distributor, int) {
+func (r *Repository) ListDistributors(opts ListOpts) ([]models.Distributor, int, error) {
 	if r.pool != nil {
 		return r.pgListDistributors(r.bg(), opts)
 	}
-	return r.mem.listDistributors(opts)
+	items, total := r.mem.listDistributors(opts)
+	return items, total, nil
 }
 
 func (r *Repository) CreateDistributor(in models.DistributorInput) (models.Distributor, error) {
@@ -40,11 +41,12 @@ func (r *Repository) GetDistributor(id string) (models.Distributor, error) {
 	return r.mem.getDistributor(id)
 }
 
-func (r *Repository) ListOutlets(opts ListOpts) ([]models.Outlet, int) {
+func (r *Repository) ListOutlets(opts ListOpts) ([]models.Outlet, int, error) {
 	if r.pool != nil {
 		return r.pgListOutlets(r.bg(), opts)
 	}
-	return r.mem.listOutlets(opts)
+	items, total := r.mem.listOutlets(opts)
+	return items, total, nil
 }
 
 func (r *Repository) GetOutlet(id string) (models.Outlet, error) {
@@ -61,11 +63,12 @@ func (r *Repository) CreateOutlet(in models.OutletInput) (models.Outlet, error) 
 	return r.mem.createOutlet(in)
 }
 
-func (r *Repository) ListOrders(opts ListOpts) ([]models.Order, int) {
+func (r *Repository) ListOrders(opts ListOpts) ([]models.Order, int, error) {
 	if r.pool != nil {
 		return r.pgListOrders(r.bg(), opts)
 	}
-	return r.mem.listOrders(opts)
+	items, total := r.mem.listOrders(opts)
+	return items, total, nil
 }
 
 func (r *Repository) GetOrder(id string) (models.Order, error) {
@@ -75,11 +78,11 @@ func (r *Repository) GetOrder(id string) (models.Order, error) {
 	return r.mem.getOrder(id)
 }
 
-func (r *Repository) CreateOrder(in models.OrderInput) models.Order {
+func (r *Repository) CreateOrder(in models.OrderInput) (models.Order, error) {
 	if r.pool != nil {
 		return r.pgCreateOrder(r.bg(), in)
 	}
-	return r.mem.createOrder(in)
+	return r.mem.createOrder(in), nil
 }
 
 func (r *Repository) UpdateOrderStatus(id, status string) (models.Order, error) {
@@ -89,18 +92,19 @@ func (r *Repository) UpdateOrderStatus(id, status string) (models.Order, error) 
 	return r.mem.updateOrderStatus(id, status)
 }
 
-func (r *Repository) OrdersBoard() map[string][]models.Order {
+func (r *Repository) OrdersBoard() (map[string][]models.Order, error) {
 	if r.pool != nil {
 		return r.pgOrdersBoard(r.bg())
 	}
-	return r.mem.ordersBoard()
+	return r.mem.ordersBoard(), nil
 }
 
-func (r *Repository) ListBeats(opts ListOpts) ([]models.Beat, int) {
+func (r *Repository) ListBeats(opts ListOpts) ([]models.Beat, int, error) {
 	if r.pool != nil {
 		return r.pgListBeats(r.bg(), opts)
 	}
-	return r.mem.listBeats(opts)
+	items, total := r.mem.listBeats(opts)
+	return items, total, nil
 }
 
 func (r *Repository) GetBeat(id string) (models.Beat, error) {
@@ -110,116 +114,125 @@ func (r *Repository) GetBeat(id string) (models.Beat, error) {
 	return r.mem.getBeat(id)
 }
 
-func (r *Repository) ListReps(opts ListOpts) ([]models.FieldRep, int) {
+func (r *Repository) ListReps(opts ListOpts) ([]models.FieldRep, int, error) {
 	if r.pool != nil {
 		return r.pgListReps(r.bg(), opts)
 	}
-	return r.mem.listReps(opts)
+	items, total := r.mem.listReps(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListCheckIns(opts ListOpts) ([]models.CheckIn, int) {
+func (r *Repository) ListCheckIns(opts ListOpts) ([]models.CheckIn, int, error) {
 	if r.pool != nil {
 		return r.pgListCheckIns(r.bg(), opts)
 	}
-	return r.mem.listCheckIns(opts)
+	items, total := r.mem.listCheckIns(opts)
+	return items, total, nil
 }
 
-func (r *Repository) CreateCheckIn(in models.CheckInInput) models.CheckIn {
+func (r *Repository) CreateCheckIn(in models.CheckInInput) (models.CheckIn, error) {
 	if r.pool != nil {
 		return r.pgCreateCheckIn(r.bg(), in)
 	}
-	return r.mem.createCheckIn(in)
+	return r.mem.createCheckIn(in), nil
 }
 
-func (r *Repository) CreateVisitReport(in models.VisitReportInput) models.VisitReport {
+func (r *Repository) CreateVisitReport(in models.VisitReportInput) (models.VisitReport, error) {
 	if r.pool != nil {
 		return r.pgCreateVisitReport(r.bg(), in)
 	}
-	return r.mem.createVisitReport(in)
+	return r.mem.createVisitReport(in), nil
 }
 
-func (r *Repository) Journey(repID string) models.JourneyDay {
+func (r *Repository) Journey(repID string) (models.JourneyDay, error) {
 	if r.pool != nil {
 		return r.pgJourney(r.bg(), repID)
 	}
-	return r.mem.journey(repID)
+	return r.mem.journey(repID), nil
 }
 
-func (r *Repository) ListPromotions(opts ListOpts) ([]models.Promotion, int) {
+func (r *Repository) ListPromotions(opts ListOpts) ([]models.Promotion, int, error) {
 	if r.pool != nil {
 		return r.pgListPromotions(r.bg(), opts)
 	}
-	return r.mem.listPromotions(opts)
+	items, total := r.mem.listPromotions(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListClaims(opts ListOpts) ([]models.Claim, int) {
+func (r *Repository) ListClaims(opts ListOpts) ([]models.Claim, int, error) {
 	if r.pool != nil {
 		return r.pgListClaims(r.bg(), opts)
 	}
-	return r.mem.listClaims(opts)
+	items, total := r.mem.listClaims(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListDispatches(opts ListOpts) ([]models.Dispatch, int) {
+func (r *Repository) ListDispatches(opts ListOpts) ([]models.Dispatch, int, error) {
 	if r.pool != nil {
 		return r.pgListDispatches(r.bg(), opts)
 	}
-	return r.mem.listDispatches(opts)
+	items, total := r.mem.listDispatches(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListStock(opts ListOpts) ([]models.StockPosition, int) {
+func (r *Repository) ListStock(opts ListOpts) ([]models.StockPosition, int, error) {
 	if r.pool != nil {
 		return r.pgListStock(r.bg(), opts)
 	}
-	return r.mem.listStock(opts)
+	items, total := r.mem.listStock(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListSKUs(opts ListOpts) ([]models.SKU, int) {
+func (r *Repository) ListSKUs(opts ListOpts) ([]models.SKU, int, error) {
 	if r.pool != nil {
 		return r.pgListSKUs(r.bg(), opts)
 	}
-	return r.mem.listSKUs(opts)
+	items, total := r.mem.listSKUs(opts)
+	return items, total, nil
 }
 
-func (r *Repository) ListInvoices(opts ListOpts) ([]models.Invoice, int) {
+func (r *Repository) ListInvoices(opts ListOpts) ([]models.Invoice, int, error) {
 	if r.pool != nil {
 		return r.pgListInvoices(r.bg(), opts)
 	}
-	return r.mem.listInvoices(opts)
+	items, total := r.mem.listInvoices(opts)
+	return items, total, nil
 }
 
-func (r *Repository) CreateInvoice(in models.InvoiceInput) models.Invoice {
+func (r *Repository) CreateInvoice(in models.InvoiceInput) (models.Invoice, error) {
 	if r.pool != nil {
 		return r.pgCreateInvoice(r.bg(), in)
 	}
-	return r.mem.createInvoice(in)
+	return r.mem.createInvoice(in), nil
 }
 
-func (r *Repository) ListPricing() []models.PricingTemplate {
+func (r *Repository) ListPricing() ([]models.PricingTemplate, error) {
 	if r.pool != nil {
 		return r.pgListPricing(r.bg())
 	}
-	return r.mem.listPricing()
+	return r.mem.listPricing(), nil
 }
 
-func (r *Repository) ListReports() []models.ReportTemplate {
+func (r *Repository) ListReports() ([]models.ReportTemplate, error) {
 	if r.pool != nil {
 		return r.pgListReports(r.bg())
 	}
-	return r.mem.listReports()
+	return r.mem.listReports(), nil
 }
 
-func (r *Repository) ListExecution(opts ListOpts) ([]models.ExecutionTask, int) {
+func (r *Repository) ListExecution(opts ListOpts) ([]models.ExecutionTask, int, error) {
 	if r.pool != nil {
 		return r.pgListExecution(r.bg(), opts)
 	}
-	return r.mem.listExecution(opts)
+	items, total := r.mem.listExecution(opts)
+	return items, total, nil
 }
 
-func (r *Repository) FinanceSummary() models.FinanceSummary {
+func (r *Repository) FinanceSummary() (models.FinanceSummary, error) {
 	if r.pool != nil {
 		return r.pgFinanceSummary(r.bg())
 	}
-	return r.mem.financeSummary()
+	return r.mem.financeSummary(), nil
 }
 
 func (r *Repository) PatchOutlet(id string, patch models.OutletPatch) (models.Outlet, error) {
@@ -236,11 +249,12 @@ func (r *Repository) GetInvoice(id string) (models.Invoice, error) {
 	return r.mem.getInvoice(id)
 }
 
-func (r *Repository) ListVisitReports(opts ListOpts) ([]models.VisitReport, int) {
+func (r *Repository) ListVisitReports(opts ListOpts) ([]models.VisitReport, int, error) {
 	if r.pool != nil {
 		return r.pgListVisitReports(r.bg(), opts)
 	}
-	return r.mem.listVisitReports(opts)
+	items, total := r.mem.listVisitReports(opts)
+	return items, total, nil
 }
 
 func (r *Repository) CompleteCheckIn(id string) (models.CheckIn, error) {
@@ -250,25 +264,25 @@ func (r *Repository) CompleteCheckIn(id string) (models.CheckIn, error) {
 	return r.mem.completeCheckIn(id)
 }
 
-func (r *Repository) CreateClaim(in models.ClaimInput) models.Claim {
+func (r *Repository) CreateClaim(in models.ClaimInput) (models.Claim, error) {
 	if r.pool != nil {
 		return r.pgCreateClaim(r.bg(), in)
 	}
-	return r.mem.createClaim(in)
+	return r.mem.createClaim(in), nil
 }
 
-func (r *Repository) CreatePromotion(in models.PromotionInput) models.Promotion {
+func (r *Repository) CreatePromotion(in models.PromotionInput) (models.Promotion, error) {
 	if r.pool != nil {
 		return r.pgCreatePromotion(r.bg(), in)
 	}
-	return r.mem.createPromotion(in)
+	return r.mem.createPromotion(in), nil
 }
 
-func (r *Repository) CreateDispatch(in models.DispatchInput) models.Dispatch {
+func (r *Repository) CreateDispatch(in models.DispatchInput) (models.Dispatch, error) {
 	if r.pool != nil {
 		return r.pgCreateDispatch(r.bg(), in)
 	}
-	return r.mem.createDispatch(in)
+	return r.mem.createDispatch(in), nil
 }
 
 // ---- Deletes ---------------------------------------------------------------
@@ -359,72 +373,72 @@ func (r *Repository) PatchInvoice(id string, patch models.InvoicePatch) (models.
 	return r.mem.patchInvoice(id, patch)
 }
 
-func (r *Repository) RunReport(in models.ReportRunInput) models.ReportRun {
+func (r *Repository) RunReport(in models.ReportRunInput) (models.ReportRun, error) {
 	if r.pool != nil {
 		return r.pgRunReport(r.bg(), in)
 	}
-	return r.mem.runReport(in)
+	return r.mem.runReport(in), nil
 }
 
-func (r *Repository) ExportPage(page, format string) models.ExportPayload {
+func (r *Repository) ExportPage(page, format string) (models.ExportPayload, error) {
 	if r.pool != nil {
 		return r.pgExportPage(r.bg(), page, format)
 	}
-	return r.mem.exportPage(page, format)
+	return r.mem.exportPage(page, format), nil
 }
 
-func (r *Repository) KPIBoard() models.KPIBoard {
+func (r *Repository) KPIBoard() (models.KPIBoard, error) {
 	if r.pool != nil {
 		return r.pgKPIBoard(r.bg())
 	}
-	return r.mem.kpiBoard()
+	return r.mem.kpiBoard(), nil
 }
 
-func (r *Repository) Analytics() models.AnalyticsSummary {
+func (r *Repository) Analytics() (models.AnalyticsSummary, error) {
 	if r.pool != nil {
 		return r.pgAnalytics(r.bg())
 	}
-	return r.mem.analytics()
+	return r.mem.analytics(), nil
 }
 
-func (r *Repository) Forecast(sku string) models.Forecast {
+func (r *Repository) Forecast(sku string) (models.Forecast, error) {
 	if r.pool != nil {
 		return r.pgForecast(r.bg(), sku)
 	}
-	return r.mem.forecast(sku)
+	return r.mem.forecast(sku), nil
 }
 
-func (r *Repository) Search(q string, limit int) []models.SearchResult {
+func (r *Repository) Search(q string, limit int) ([]models.SearchResult, error) {
 	if r.pool != nil {
 		return r.pgSearch(r.bg(), q, limit)
 	}
-	return r.mem.search(q, limit)
+	return r.mem.search(q, limit), nil
 }
 
-func (r *Repository) OutletStats() map[string]any {
+func (r *Repository) OutletStats() (map[string]any, error) {
 	if r.pool != nil {
 		return r.pgOutletStats(r.bg())
 	}
-	return r.mem.outletStats()
+	return r.mem.outletStats(), nil
 }
 
-func (r *Repository) RoutesStats() map[string]any {
+func (r *Repository) RoutesStats() (map[string]any, error) {
 	if r.pool != nil {
 		return r.pgRoutesStats(r.bg())
 	}
-	return r.mem.routesStats()
+	return r.mem.routesStats(), nil
 }
 
-func (r *Repository) CheckInStats() map[string]any {
+func (r *Repository) CheckInStats() (map[string]any, error) {
 	if r.pool != nil {
 		return r.pgCheckInStats(r.bg())
 	}
-	return r.mem.checkInStats()
+	return r.mem.checkInStats(), nil
 }
 
-func (r *Repository) OrdersStats() map[string]any {
+func (r *Repository) OrdersStats() (map[string]any, error) {
 	if r.pool != nil {
 		return r.pgOrdersStats(r.bg())
 	}
-	return r.mem.ordersStats()
+	return r.mem.ordersStats(), nil
 }

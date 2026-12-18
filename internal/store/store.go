@@ -75,11 +75,11 @@ func (m *memoryState) isEmpty() bool {
 	return len(m.distributors) == 0
 }
 
-func (r *Repository) Overview() models.Overview {
+func (r *Repository) Overview() (models.Overview, error) {
 	if r.pool != nil {
 		return r.pgOverview(context.Background())
 	}
-	return r.mem.overview()
+	return r.mem.overview(), nil
 }
 
 func (m *memoryState) overview() models.Overview {

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -216,35 +215,50 @@ func (r *Repository) ListSignals(ctx context.Context, limit int) ([]map[string]a
 func (r *Repository) Lookups(ctx context.Context, kind string) ([]map[string]any, error) {
 	switch kind {
 	case "distributors":
-		items, _ := r.ListDistributors(ListOpts{Limit: 200})
+		items, _, err := r.ListDistributors(ListOpts{Limit: 200})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, d := range items {
 			out = append(out, map[string]any{"id": d.ID, "label": d.Name, "region": d.Region})
 		}
 		return out, nil
 	case "outlets":
-		items, _ := r.ListOutlets(ListOpts{Limit: 200})
+		items, _, err := r.ListOutlets(ListOpts{Limit: 200})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, o := range items {
 			out = append(out, map[string]any{"id": o.ID, "label": o.Name, "channel": o.Channel})
 		}
 		return out, nil
 	case "reps":
-		items, _ := r.ListReps(ListOpts{Limit: 100})
+		items, _, err := r.ListReps(ListOpts{Limit: 100})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, rep := range items {
 			out = append(out, map[string]any{"id": rep.ID, "label": rep.Name, "region": rep.Region})
 		}
 		return out, nil
 	case "beats":
-		items, _ := r.ListBeats(ListOpts{Limit: 100})
+		items, _, err := r.ListBeats(ListOpts{Limit: 100})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, b := range items {
 			out = append(out, map[string]any{"id": b.ID, "label": b.Name, "repId": b.RepID})
 		}
 		return out, nil
 	case "skus":
-		items, _ := r.ListSKUs(ListOpts{Limit: 100})
+		items, _, err := r.ListSKUs(ListOpts{Limit: 100})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, s := range items {
 			out = append(out, map[string]any{"id": s.Code, "label": s.Name})
@@ -262,7 +276,7 @@ func AuditDetail(entityType, entityID, verb string) string {
 func (r *Repository) pgAppendAudit(ctx context.Context, action, detail, userName string) (models.AuditEntry, error) {
 	id, err := r.pgNextID(ctx, "AUD")
 	if err != nil {
-		id = "AUD-" + uuid.NewString()[:8]
+		return models.AuditEntry{}, err
 	}
 	now := time.Now().UTC()
 	_, err = r.pool.Exec(ctx, `
@@ -310,14 +324,15 @@ func (r *Repository) pgListAudit(ctx context.Context, limit int) ([]models.Audit
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []models.AuditEntry
-	for rows.Next() {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (models.AuditEntry, error) {
 		var e models.AuditEntry
-		if rows.Scan(&e.ID, &e.LoggedAt, &e.UserName, &e.Action, &e.Detail) == nil {
-			out = append(out, e)
-		}
+		err := row.Scan(&e.ID, &e.LoggedAt, &e.UserName, &e.Action, &e.Detail)
+		return e, err
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	return out, total, nil
 }
 
 func (r *Repository) pgGetAudit(ctx context.Context, id string) (models.AuditEntry, error) {
@@ -374,20 +389,20 @@ func (r *Repository) pgListAPIAuditLogs(ctx context.Context, limit int) ([]map[s
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
 		var method, path, user string
 		var status, dur int
 		var at time.Time
-		if rows.Scan(&method, &path, &status, &user, &dur, &at) == nil {
-			out = append(out, map[string]any{
-				"method": method, "path": path, "status": status,
-				"user": user, "duration_ms": dur, "logged_at": at,
-			})
-		}
+		err := row.Scan(&method, &path, &status, &user, &dur, &at)
+		return map[string]any{
+			"method": method, "path": path, "status": status,
+			"user": user, "duration_ms": dur, "logged_at": at,
+		}, err
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return out, total, rows.Err()
+	return out, total, nil
 }
 
 func (r *Repository) pgMonitoringSummary(ctx context.Context, busEnabled bool) (map[string]any, error) {
@@ -402,9 +417,12 @@ func (r *Repository) pgMonitoringSummary(ctx context.Context, busEnabled bool) (
 	if err != nil {
 		return nil, err
 	}
-	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM dms_outlets`).Scan(&outlets)
-	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM dms_orders`).Scan(&orders)
-	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM dms_claims WHERE status = 'open'`).Scan(&openClaims)
+	if err := r.pool.QueryRow(ctx, `
+		SELECT (SELECT COUNT(*)::int FROM dms_outlets),
+		       (SELECT COUNT(*)::int FROM dms_orders),
+		       (SELECT COUNT(*)::int FROM dms_claims WHERE status = 'open')`).Scan(&outlets, &orders, &openClaims); err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"requests_24h": total24h, "errors_24h": errors24h, "avg_duration_ms": avgMs,
 		"open_claims": openClaims, "outlets": outlets, "orders": orders,
@@ -420,22 +438,21 @@ func (r *Repository) pgListSignals(ctx context.Context, limit int) ([]map[string
 		SELECT id, kind, entity_id, entity_name, signal_type, strength, action_hint, observed_at
 		FROM dms_signals ORDER BY observed_at DESC LIMIT $1`, limit)
 	if err != nil {
-		return defaultDMSSignals(), nil
+		return nil, err
 	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]any, error) {
 		var id, kind, entID, entName, sig, strength, action string
 		var at time.Time
-		if rows.Scan(&id, &kind, &entID, &entName, &sig, &strength, &action, &at) == nil {
-			out = append(out, map[string]any{
-				"id": id, "kind": kind, "entity_id": entID, "entity": entName,
-				"signal": sig, "strength": strength, "action": action, "observed_at": at,
-			})
-		}
+		err := row.Scan(&id, &kind, &entID, &entName, &sig, &strength, &action, &at)
+		return map[string]any{
+			"id": id, "kind": kind, "entity_id": entID, "entity": entName,
+			"signal": sig, "strength": strength, "action": action, "observed_at": at,
+		}, err
+	})
+	if err != nil {
+		return nil, err
 	}
-	if len(out) == 0 {
-		return defaultDMSSignals(), nil
-	}
-	return out, rows.Err()
+	// Real signals only. An empty table used to be answered with the three
+	// demo signals, which read in production as live stock and invoice alerts.
+	return out, nil
 }

@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -57,7 +58,7 @@ func (h *API) GetInvoice(c *gin.Context) {
 	}
 	item, err := h.Repo.GetInvoice(id)
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	h.recordAudit(c, "GetInvoice", store.AuditDetail("invoice", item.ID, "read"))
@@ -65,7 +66,11 @@ func (h *API) GetInvoice(c *gin.Context) {
 }
 
 func (h *API) ListVisitReports(c *gin.Context) {
-	items, total := h.Repo.ListVisitReports(listOpts(c))
+	items, total, err := h.Repo.ListVisitReports(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -90,7 +95,11 @@ func (h *API) CreateClaim(c *gin.Context) {
 		badRequest(c, "outletId and type are required")
 		return
 	}
-	cl := h.Repo.CreateClaim(in)
+	cl, err := h.Repo.CreateClaim(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.claim.created", gin.H{"id": cl.ID, "type": cl.Type})
 	h.recordAudit(c, "CreateClaim", store.AuditDetail("claim", cl.ID, "created"))
 	c.JSON(http.StatusCreated, cl)
@@ -102,7 +111,11 @@ func (h *API) CreatePromotion(c *gin.Context) {
 		badRequest(c, "name is required")
 		return
 	}
-	p := h.Repo.CreatePromotion(in)
+	p, err := h.Repo.CreatePromotion(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.promotion.created", gin.H{"id": p.ID, "name": p.Name})
 	h.recordAudit(c, "CreatePromotion", store.AuditDetail("promotion", p.ID, "created"))
 	c.JSON(http.StatusCreated, p)
@@ -114,7 +127,11 @@ func (h *API) CreateDispatch(c *gin.Context) {
 		badRequest(c, "truckId and orderIds are required")
 		return
 	}
-	d := h.Repo.CreateDispatch(in)
+	d, err := h.Repo.CreateDispatch(in)
+	if err != nil {
+		writeStoreErr(c, err, "create failed")
+		return
+	}
 	h.publish(c, "dms.dispatch.created", dispatchCreatedPayload(d))
 	h.recordAudit(c, "CreateDispatch", store.AuditDetail("dispatch", d.ID, "created"))
 	c.JSON(http.StatusCreated, d)
@@ -214,7 +231,14 @@ func (h *API) DeleteOutlet(c *gin.Context) {
 
 func (h *API) DeleteOrder(c *gin.Context) {
 	id := c.Param("id")
-	if ord, err := h.Repo.GetOrder(id); err == nil && strings.EqualFold(ord.Status, "delivered") {
+	// The guard's read must succeed: a failed read is not "not delivered".
+	// An unknown id falls through, and the delete answers 404.
+	ord, err := h.Repo.GetOrder(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreErr(c, err, "delete failed")
+		return
+	}
+	if err == nil && strings.EqualFold(ord.Status, "delivered") {
 		conflict(c, "delivered orders cannot be deleted")
 		return
 	}
@@ -243,7 +267,12 @@ func (h *API) DeleteDispatch(c *gin.Context) {
 
 func (h *API) DeleteInvoice(c *gin.Context) {
 	id := c.Param("id")
-	if inv, err := h.Repo.GetInvoice(id); err == nil && strings.EqualFold(inv.Status, "paid") {
+	inv, err := h.Repo.GetInvoice(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreErr(c, err, "delete failed")
+		return
+	}
+	if err == nil && strings.EqualFold(inv.Status, "paid") {
 		conflict(c, "paid invoices cannot be deleted")
 		return
 	}
@@ -263,6 +292,10 @@ func (h *API) deleteEntity(c *gin.Context, entity string, del func(string) error
 	c.Status(http.StatusNoContent)
 }
 
+// loadFailed is what a caller sees when a read fails. The cause is logged by
+// writeStoreErr; a failed read is never answered with an empty 200.
+const loadFailed = "load failed"
+
 // writeStoreErr maps a store error to the right HTTP status.
 func writeStoreErr(c *gin.Context, err error, failMsg string) {
 	if errors.Is(err, store.ErrNotFound) {
@@ -273,6 +306,9 @@ func writeStoreErr(c *gin.Context, err error, failMsg string) {
 		conflict(c, strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": "))
 		return
 	}
+	// The caller sees only failMsg; the cause goes to the log.
+	slog.ErrorContext(c.Request.Context(), "dms: request failed",
+		"method", c.Request.Method, "path", c.FullPath(), "msg", failMsg, "err", err)
 	apierr.JSONStatus(c, http.StatusInternalServerError, failMsg)
 }
 
@@ -290,7 +326,11 @@ func (h *API) RunReport(c *gin.Context) {
 		badRequest(c, "name or templateId is required")
 		return
 	}
-	run := h.Repo.RunReport(in)
+	run, err := h.Repo.RunReport(in)
+	if err != nil {
+		writeStoreErr(c, err, "report failed")
+		return
+	}
 	// Deliver by email when a recipient was supplied (report studio "schedule
 	// delivery"): the notifications service renders and sends it.
 	//
@@ -324,7 +364,11 @@ func (h *API) ExportPage(c *gin.Context) {
 	}
 	var body models.ExportInput
 	_ = c.ShouldBindJSON(&body)
-	payload := h.Repo.ExportPage(page, body.Format)
+	payload, err := h.Repo.ExportPage(page, body.Format)
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	c.JSON(http.StatusOK, payload)
 }
 
