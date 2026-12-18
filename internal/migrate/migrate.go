@@ -267,3 +267,26 @@ func apply(ctx context.Context, pool *pgxpool.Pool, m Migration) error {
 	}
 	return tx.Commit(ctx)
 }
+
+// Pending lists the embedded migrations the ledger has not recorded. The API
+// calls it at boot when it does not migrate itself, and refuses to serve while
+// any is pending: code that writes a column its schema lacks would fail every
+// save, so a deploy whose migrate step did not run must fail instead (the
+// previous build keeps serving).
+func Pending(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, error) {
+	migs, err := load(fsys)
+	if err != nil {
+		return nil, err
+	}
+	applied, err := loadApplied(ctx, pool)
+	if err != nil {
+		return nil, fmt.Errorf("read the migration ledger: %w", err)
+	}
+	var out []string
+	for _, m := range migs {
+		if _, ok := applied[m.Version]; !ok {
+			out = append(out, m.Version)
+		}
+	}
+	return out, nil
+}

@@ -75,6 +75,9 @@ func main() {
 				slog.Error("auto-migrate", "err", err)
 				os.Exit(1)
 			}
+		} else if err := requireSchema(context.Background(), pool); err != nil {
+			slog.Error("refusing to serve", "err", err)
+			os.Exit(1)
 		}
 		if cfg.SeedOnEmpty {
 			if err := seed.Run(context.Background(), pool); err != nil {
@@ -259,6 +262,24 @@ func configureLogger() {
 		handler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
 	}
 	slog.SetDefault(slog.New(handler))
+}
+
+// requireSchema stops the API when a migration it ships has not been applied.
+// The image migrates first (scripts/docker-entrypoint.sh); this catches a start
+// command that skipped that step, so the deploy fails and the old build keeps
+// serving rather than the new code failing every save.
+func requireSchema(parent context.Context, pool *pgxpool.Pool) error {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	pending, err := migrate.Pending(ctx, pool, dmsdb.Migrations())
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("%d migration(s) not applied (%s); run /app/migrate (the image's entrypoint does)",
+			len(pending), strings.Join(pending, ", "))
+	}
+	return nil
 }
 
 func autoMigrate(parent context.Context, pool *pgxpool.Pool) error {
