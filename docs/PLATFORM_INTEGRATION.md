@@ -54,7 +54,7 @@ Paginated lists return `{ items, data, meta }` for CRM/Next.js compatibility.
 | Topic | Direction | Types |
 |-------|-----------|-------|
 | `iag.operations` | DMS → platform | `dms.outlet.created`, `dms.outlet.updated`, `dms.order.created`, `dms.order.status_changed`, `dms.checkin.created`, `dms.checkin.completed`, `dms.visit.reported`, `dms.promotion.created`, `dms.claim.created`, `dms.invoice.created`, `dms.dispatch.created` |
-| `iag.commercial` | CRM → DMS | `crm.deal.won`, `crm.lead.converted`, `crm.outlet.synced` (signals + `crm_ref`). `crm.outlet.synced` arrives for every outlet on every CRM bridge sync; only a change to `crm_ref` writes or raises a signal. Signal text names deals by number (DL-0001) and outlets by name, never by id. |
+| `iag.commercial` | CRM → DMS | `crm.deal.won`, `crm.lead.converted`, `crm.outlet.synced` (signals + `crm_ref`). `crm.outlet.synced` arrives when the CRM first copies an outlet, and for every outlet on a CRM relink (`POST /admin/bridge/sync?relink=1`); only a change to `crm_ref` writes, raises a signal or adds an audit entry. Signal text names deals by number (DL-0001) and outlets by name, never by id. |
 
 Outbound events use a transactional **outbox** (`dms_event_outbox`) when Postgres is enabled.
 

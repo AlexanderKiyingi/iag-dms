@@ -4,13 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"testing"
 	"time"
-
-	"github.com/iag/dms/backend/db"
-	internaldb "github.com/iag/dms/backend/internal/db"
-	"github.com/iag/dms/backend/internal/migrate"
 )
 
 func TestJoinHintSkipsBlanks(t *testing.T) {
@@ -22,23 +17,12 @@ func TestJoinHintSkipsBlanks(t *testing.T) {
 	}
 }
 
-// crm.outlet.synced fills crm_ref once; CRM repeats it on every bridge sync,
-// and a repeat must neither write nor raise another signal. Signal text names
+// crm.outlet.synced fills crm_ref once; CRM repeats it on a relink, and a
+// repeat must neither write, raise another signal, nor report a change. Signal text names
 // the outlet, never an id.
 func TestCRMOutletSyncedLinksOnceAndQuietly(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
 	ctx := context.Background()
-	pool, err := internaldb.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
-	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	pool := testPool(t)
 	if _, err := pool.Exec(ctx, `INSERT INTO dms_distributors (id, name) VALUES ('D-LINK','Link') ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatalf("distributor: %v", err)
 	}
@@ -50,12 +34,14 @@ func TestCRMOutletSyncedLinksOnceAndQuietly(t *testing.T) {
 	}
 	r := New(pool)
 	crmRef := "6f1c0d2e-0000-4000-8000-" + fmt.Sprintf("%012d", time.Now().UnixNano()%1e12)
-	apply := func(eventID string) {
+	apply := func(eventID string) bool {
 		t.Helper()
 		raw, _ := json.Marshal(map[string]any{"dms_ref": outlet, "crm_ref": crmRef, "name": "Corner Shop"})
-		if err := r.ApplyCommercialEvent(ctx, eventID, "crm.outlet.synced", raw); err != nil {
+		changed, err := r.ApplyCommercialEvent(ctx, eventID, "crm.outlet.synced", raw)
+		if err != nil {
 			t.Fatalf("apply %s: %v", eventID, err)
 		}
+		return changed
 	}
 	signals := func() (n int, hint string) {
 		t.Helper()
@@ -66,7 +52,9 @@ func TestCRMOutletSyncedLinksOnceAndQuietly(t *testing.T) {
 		return
 	}
 
-	apply("evt-a-" + sfx)
+	if !apply("evt-a-" + sfx) {
+		t.Fatal("first link reported no change")
+	}
 	var got string
 	if err := pool.QueryRow(ctx, `SELECT COALESCE(crm_ref,'') FROM dms_outlets WHERE id = $1`, outlet).Scan(&got); err != nil {
 		t.Fatalf("read: %v", err)
@@ -79,39 +67,30 @@ func TestCRMOutletSyncedLinksOnceAndQuietly(t *testing.T) {
 		t.Fatalf("after first event: %d signals, hint %q", n, hint)
 	}
 
-	apply("evt-b-" + sfx) // next sync, new event id, same link
+	if apply("evt-b-" + sfx) { // a relink: new event id, same link
+		t.Fatal("repeat reported a change, so the consumer would audit it")
+	}
 	if n, _ := signals(); n != 1 {
 		t.Fatalf("repeat raised another signal: %d", n)
 	}
 
 	// An outlet DMS does not have is ignored, not an error to retry.
 	raw, _ := json.Marshal(map[string]any{"dms_ref": "OUT-MISSING-" + sfx, "crm_ref": crmRef})
-	if err := r.ApplyCommercialEvent(ctx, "evt-c-"+sfx, "crm.outlet.synced", raw); err != nil {
-		t.Fatalf("unknown outlet: %v", err)
+	if changed, err := r.ApplyCommercialEvent(ctx, "evt-c-"+sfx, "crm.outlet.synced", raw); err != nil || changed {
+		t.Fatalf("unknown outlet: changed=%v err=%v", changed, err)
 	}
 }
 
 // The deal-won hint names the deal by number and never by the CRM id.
 func TestCRMDealWonHintUsesDealNumber(t *testing.T) {
-	dsn := os.Getenv("DMS_TEST_DSN")
-	if dsn == "" {
-		t.Skip("DMS_TEST_DSN not set")
-	}
 	ctx := context.Background()
-	pool, err := internaldb.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer pool.Close()
-	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	pool := testPool(t)
 	r := New(pool)
 	dealID := "7a2b0000-0000-4000-8000-" + fmt.Sprintf("%012d", time.Now().UnixNano()%1e12)
 	raw, _ := json.Marshal(map[string]any{
 		"deal_id": dealID, "deal_ref": "DL-0042", "account": "Acme Traders", "amount": 1500000, "currency": "UGX",
 	})
-	if err := r.ApplyCommercialEvent(ctx, "evt-won-"+dealID, "crm.deal.won", raw); err != nil {
+	if _, err := r.ApplyCommercialEvent(ctx, "evt-won-"+dealID, "crm.deal.won", raw); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	var hint string

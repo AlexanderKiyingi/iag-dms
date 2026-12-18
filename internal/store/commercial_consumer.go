@@ -13,10 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ApplyCommercialEvent updates DMS state from an iag.commercial envelope.
-func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventType string, raw json.RawMessage) error {
+// ApplyCommercialEvent updates DMS state from an iag.commercial envelope and
+// reports whether anything changed, so the consumer audits only real changes:
+// CRM re-announces outlet links on a relink, and repeats must stay quiet.
+func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventType string, raw json.RawMessage) (bool, error) {
 	if r.pool == nil {
-		return nil
+		return false, nil
 	}
 	var data map[string]any
 	if len(raw) > 0 {
@@ -24,13 +26,13 @@ func (r *Repository) ApplyCommercialEvent(ctx context.Context, eventID, eventTyp
 	}
 	switch eventType {
 	case "crm.deal.won":
-		return r.applyCRMDealWon(ctx, eventID, data)
+		return true, r.applyCRMDealWon(ctx, eventID, data)
 	case "crm.lead.converted":
-		return r.applyCRMLeadConverted(ctx, eventID, data)
+		return true, r.applyCRMLeadConverted(ctx, eventID, data)
 	case "crm.outlet.synced":
 		return r.applyCRMOutletSynced(ctx, eventID, data)
 	default:
-		return nil
+		return false, nil
 	}
 }
 
@@ -62,15 +64,15 @@ func (r *Repository) applyCRMLeadConverted(ctx context.Context, eventID string, 
 }
 
 // applyCRMOutletSynced records which CRM outlet record stands for a DMS
-// outlet. CRM announces every outlet on every bridge sync, so only a change
-// to crm_ref writes anything or raises a signal; a repeat is a no-op.
-func (r *Repository) applyCRMOutletSynced(ctx context.Context, eventID string, data map[string]any) error {
+// outlet. CRM announces new outlets, and every outlet on a relink, so only a
+// change to crm_ref writes anything or raises a signal; a repeat is a no-op.
+func (r *Repository) applyCRMOutletSynced(ctx context.Context, eventID string, data map[string]any) (bool, error) {
 	// crm_ref is the CRM outlet record. Older CRM payloads only had the
 	// account id, which is still accepted.
 	crmRef := stringField(data, "crm_ref", "crmRef", "crm_outlet_id", "crm_account_id", "account_id", "accountId")
 	dmsRef := stringField(data, "dms_ref", "dmsRef", "outlet_id", "outletId", "id")
 	if dmsRef == "" || crmRef == "" {
-		return nil
+		return false, nil
 	}
 	var name string
 	err := r.pool.QueryRow(ctx, `
@@ -79,16 +81,16 @@ func (r *Repository) applyCRMOutletSynced(ctx context.Context, eventID string, d
 		RETURNING name
 	`, dmsRef, crmRef).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // unknown outlet, or already linked to this CRM record
+		return false, nil // unknown outlet, or already linked to this CRM record
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if name == "" {
 		name = stringField(data, "name", "outlet_name", "outletName")
 	}
 	detail := fmt.Sprintf("Outlet %s linked to its CRM record", name)
-	return r.insertCommercialSignal(ctx, eventID, "bridge", dmsRef, name, "outlet.synced", "medium", detail)
+	return true, r.insertCommercialSignal(ctx, eventID, "bridge", dmsRef, name, "outlet.synced", "medium", detail)
 }
 
 func joinHint(head string, parts ...string) string {

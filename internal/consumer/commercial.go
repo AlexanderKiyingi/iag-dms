@@ -81,8 +81,13 @@ func (c *Commercial) handle(ctx context.Context, raw []byte) error {
 	switch env.Type {
 	case "crm.lead.converted", "crm.outlet.synced", "crm.deal.won":
 		if c.repo != nil {
-			if err := c.repo.ApplyCommercialEvent(ctx, env.ID, env.Type, env.Data); err != nil {
+			changed, err := c.repo.ApplyCommercialEvent(ctx, env.ID, env.Type, env.Data)
+			if err != nil {
 				return err
+			}
+			if !changed {
+				// A repeated outlet link: nothing to record.
+				return nil
 			}
 			if _, err := c.repo.AppendAudit(ctx, "InboundEvent", env.Type, "kafka-consumer"); err != nil {
 				slog.Error("dms consumer audit entry not recorded", "type", env.Type, "err", err)
