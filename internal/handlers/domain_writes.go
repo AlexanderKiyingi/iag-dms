@@ -15,7 +15,11 @@ import (
 // ---- Journey assignments ---------------------------------------------------
 
 func (h *API) ListJourneyAssignments(c *gin.Context) {
-	items := h.Repo.ListJourneyAssignments(c.Query("repId"), c.Query("date"))
+	items, err := h.Repo.ListJourneyAssignments(c.Query("repId"), c.Query("date"))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
 }
 
@@ -150,14 +154,22 @@ func (h *API) ApprovePricing(c *gin.Context) {
 }
 
 func (h *API) ListPricingVersions(c *gin.Context) {
-	items := h.Repo.ListPricingVersions(c.Param("id"))
+	items, err := h.Repo.ListPricingVersions(c.Param("id"))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
 }
 
 // ---- Report schedules ------------------------------------------------------
 
 func (h *API) ListReportSchedules(c *gin.Context) {
-	items := h.Repo.ListReportSchedules()
+	items, err := h.Repo.ListReportSchedules()
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
 }
 

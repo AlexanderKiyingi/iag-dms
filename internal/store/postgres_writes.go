@@ -18,8 +18,12 @@ func (r *Repository) pgPatchOutlet(ctx context.Context, id string, patch models.
 	if err != nil {
 		return o, err
 	}
-	if patch.BeatID != nil && !r.pgBeatExists(ctx, *patch.BeatID) {
-		return models.Outlet{}, fmt.Errorf("%w: beat %q not found", ErrInvalidInput, *patch.BeatID)
+	if patch.BeatID != nil {
+		if ok, err := r.pgBeatExists(ctx, *patch.BeatID); err != nil {
+			return models.Outlet{}, err
+		} else if !ok {
+			return models.Outlet{}, fmt.Errorf("%w: beat %q not found", ErrInvalidInput, *patch.BeatID)
+		}
 	}
 	patch.Apply(&o)
 	attrs, _ := json.Marshal(o.Attrs)
@@ -79,22 +83,15 @@ func (r *Repository) SetInvoiceDocument(id, url string) error {
 	return r.mem.setInvoiceDocument(id, url)
 }
 
-func (r *Repository) pgListVisitReports(ctx context.Context, opts ListOpts) ([]models.VisitReport, int) {
+func (r *Repository) pgListVisitReports(ctx context.Context, opts ListOpts) ([]models.VisitReport, int, error) {
 	opts = defaultLimit(opts)
 	q := `SELECT id, rep_id, outlet_id, outcome, notes, lat, lng, created_at FROM dms_visit_reports WHERE ($1 = '' OR rep_id = $1) AND ($2 = '' OR outlet_id = $2) ORDER BY created_at DESC`
-	rows, err := r.pool.Query(ctx, q, opts.RepID, opts.OutletID)
-	if err != nil {
-		return nil, 0
-	}
-	defer rows.Close()
-	var all []models.VisitReport
-	for rows.Next() {
+	all, err := queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.VisitReport, error) {
 		var v models.VisitReport
-		if rows.Scan(&v.ID, &v.RepID, &v.OutletID, &v.Outcome, &v.Notes, &v.Lat, &v.Lng, &v.CreatedAt) == nil {
-			all = append(all, v)
-		}
-	}
-	return paginate(all, opts)
+		err := row.Scan(&v.ID, &v.RepID, &v.OutletID, &v.Outcome, &v.Notes, &v.Lat, &v.Lng, &v.CreatedAt)
+		return v, err
+	}, q, opts.RepID, opts.OutletID)
+	return pageOf(all, err, opts)
 }
 
 func (r *Repository) pgCompleteCheckIn(ctx context.Context, id string) (models.CheckIn, error) {
@@ -404,26 +401,19 @@ func (r *Repository) pgPatchDispatch(ctx context.Context, id string, patch model
 	d.UpdatedAt = now()
 	_, err = r.pool.Exec(ctx, `UPDATE dms_dispatches SET truck_id=$2, driver=$3, status=$4, eta=$5, updated_at=$6 WHERE id=$1`,
 		d.ID, d.TruckID, d.Driver, d.Status, d.ETA, d.UpdatedAt)
-	if err == nil {
-		d.OrderIDs = r.pgDispatchOrderIDs(ctx, d.ID)
+	if err != nil {
+		return d, err
 	}
+	d.OrderIDs, err = r.pgDispatchOrderIDs(ctx, d.ID)
 	return d, err
 }
 
-func (r *Repository) pgDispatchOrderIDs(ctx context.Context, dispatchID string) []string {
-	rows, err := r.pool.Query(ctx, `SELECT order_id FROM dms_dispatch_orders WHERE dispatch_id=$1`, dispatchID)
+func (r *Repository) pgDispatchOrderIDs(ctx context.Context, dispatchID string) ([]string, error) {
+	ids, err := queryAll(ctx, r.pool, pgx.RowTo[string], `SELECT order_id FROM dms_dispatch_orders WHERE dispatch_id=$1`, dispatchID)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("dispatch %s orders: %w", dispatchID, err)
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var oid string
-		if rows.Scan(&oid) == nil {
-			out = append(out, oid)
-		}
-	}
-	return out
+	return ids, nil
 }
 
 func (r *Repository) pgPatchInvoice(ctx context.Context, id string, patch models.InvoicePatch) (models.Invoice, error) {
@@ -466,7 +456,10 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 	`, jobID, name, in.TemplateID, in.EmailTo); err != nil {
 		return models.ReportRun{}, fmt.Errorf("record report job: %w", err)
 	}
-	payload := r.pgExportPage(ctx, page, "json")
+	payload, err := r.pgExportPage(ctx, page, "json")
+	if err != nil {
+		return models.ReportRun{}, fmt.Errorf("report %s rows: %w", jobID, err)
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return models.ReportRun{}, fmt.Errorf("encode report %s: %w", jobID, err)
@@ -492,48 +485,65 @@ func (r *Repository) pgRunReport(ctx context.Context, in models.ReportRunInput) 
 	}, nil
 }
 
-func (r *Repository) pgExportPage(ctx context.Context, page, format string) models.ExportPayload {
+func (r *Repository) pgExportPage(ctx context.Context, page, format string) (models.ExportPayload, error) {
 	if format == "" {
 		format = "json"
 	}
-	rows := r.pgExportRows(ctx, page)
+	rows, err := r.pgExportRows(ctx, page)
+	if err != nil {
+		return models.ExportPayload{}, err
+	}
 	return models.ExportPayload{
 		Page: page, Format: format, GeneratedAt: now(),
 		RowCount: len(rows), Rows: rows,
-	}
+	}, nil
 }
 
-func (r *Repository) pgExportRows(ctx context.Context, page string) []map[string]any {
+// pgExportRows is the rows of one exportable page. A failed read is an error,
+// not an empty export that looks like a page with no records.
+func (r *Repository) pgExportRows(ctx context.Context, page string) ([]map[string]any, error) {
 	switch page {
 	case "outlets":
-		items, _ := r.pgListOutlets(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListOutlets(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, o := range items {
 			out = append(out, map[string]any{"id": o.ID, "name": o.Name, "channel": o.Channel, "status": o.Status})
 		}
-		return out
+		return out, nil
 	case "orders":
-		items, _ := r.pgListOrders(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListOrders(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, o := range items {
 			out = append(out, map[string]any{"id": o.ID, "outlet": o.OutletName, "status": o.Status, "amountUgx": o.AmountUGX})
 		}
-		return out
+		return out, nil
 	case "invoices":
-		items, _ := r.pgListInvoices(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListInvoices(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, inv := range items {
 			out = append(out, map[string]any{"id": inv.ID, "distributor": inv.Distributor, "amountUgx": inv.AmountUGX, "status": inv.Status})
 		}
-		return out
+		return out, nil
 	case "network":
-		items, _ := r.pgListDistributors(ctx, ListOpts{Limit: 5000})
+		items, _, err := r.pgListDistributors(ctx, ListOpts{Limit: 5000})
+		if err != nil {
+			return nil, err
+		}
 		out := make([]map[string]any, 0, len(items))
 		for _, d := range items {
 			out = append(out, map[string]any{"id": d.ID, "name": d.Name, "region": d.Region, "revenueUgx": d.RevenueUGX})
 		}
-		return out
+		return out, nil
 	default:
-		return []map[string]any{{"page": page, "note": fmt.Sprintf("export snapshot for %s", page)}}
+		return []map[string]any{{"page": page, "note": fmt.Sprintf("export snapshot for %s", page)}}, nil
 	}
 }

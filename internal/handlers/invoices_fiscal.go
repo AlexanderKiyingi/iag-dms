@@ -21,7 +21,7 @@ func (h *API) SubmitInvoiceEFRIS(c *gin.Context) {
 	id := c.Param("id")
 	inv, err := h.Repo.GetInvoice(id)
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	status, receipt := "submitted", ""
@@ -52,7 +52,7 @@ func (h *API) GetInvoiceDocument(c *gin.Context) {
 	id := c.Param("id")
 	inv, err := h.Repo.GetInvoice(id)
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	docURL := h.Cfg.PublicAPIURL + h.Cfg.GatewayAPIPrefix + "/v1/invoices/" + id + "/document"
@@ -71,7 +71,7 @@ func (h *API) SendInvoice(c *gin.Context) {
 	id := c.Param("id")
 	inv, err := h.Repo.GetInvoice(id)
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	var body struct {

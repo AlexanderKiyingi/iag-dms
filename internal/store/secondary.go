@@ -66,13 +66,23 @@ func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidInput, fmt.Sprintf(format, a...))
 }
 
+// missingRef reports a reference the request named that does not exist as
+// invalid input. Any other failure to read it is returned as it is, so a
+// database outage is not answered with "not found".
+func missingRef(err error, format string, a ...any) error {
+	if errors.Is(err, ErrNotFound) {
+		return invalid(format, a...)
+	}
+	return err
+}
+
 func conflictf(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrConflict, fmt.Sprintf(format, a...))
 }
 
 /* ───────────────────────────── van loads ───────────────────────────── */
 
-func (r *Repository) ListVanLoads(f DocFilter) ([]models.VanLoad, int) {
+func (r *Repository) ListVanLoads(f DocFilter) ([]models.VanLoad, int, error) {
 	return r.secondary().vanLoads.list(r.bg(), f)
 }
 
@@ -205,7 +215,11 @@ func (r *Repository) UpdateVanLoad(id string, in models.VanLoad, tripRefSent boo
 	}
 	// Quantity on a load that already has invoices against it is history.
 	if in.Quantity != cur.Quantity {
-		if sold := r.vanSold(ctx, id); sold > 0 {
+		sold, err := r.vanSold(ctx, id)
+		if err != nil {
+			return cur, err
+		}
+		if sold > 0 {
 			return cur, conflictf("van load %s has %.2f sold against it; load a new van rather than editing this one", id, sold)
 		}
 	}
@@ -214,35 +228,45 @@ func (r *Repository) UpdateVanLoad(id string, in models.VanLoad, tripRefSent boo
 
 func (r *Repository) DeleteVanLoad(id string) error {
 	ctx := r.bg()
-	if sold := r.vanSold(ctx, id); sold > 0 {
+	sold, err := r.vanSold(ctx, id)
+	if err != nil {
+		return err
+	}
+	if sold > 0 {
 		return conflictf("van load %s has invoices against it", id)
 	}
 	return r.secondary().vanLoads.delete(ctx, id)
 }
 
 // vanSold is the confirmed quantity invoiced against a van load.
-func (r *Repository) vanSold(ctx context.Context, vanLoadID string) float64 {
-	rows, _ := r.secondary().invoices.list(ctx, DocFilter{RefID: vanLoadID, Limit: 5000})
+func (r *Repository) vanSold(ctx context.Context, vanLoadID string) (float64, error) {
+	rows, _, err := r.secondary().invoices.list(ctx, DocFilter{RefID: vanLoadID, Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
 	var sold float64
 	for _, inv := range rows {
 		if isConfirmedInvoice(inv.Status) {
 			sold += inv.Quantity
 		}
 	}
-	return round2(sold)
+	return round2(sold), nil
 }
 
 // vanReturned is the quantity outlets have sent back onto a van load —
 // goods that are on the van again, not goods handed back to the warehouse.
-func (r *Repository) vanReturned(ctx context.Context, vanLoadID string) float64 {
-	rows, _ := r.secondary().returns.list(ctx, DocFilter{Limit: 5000})
+func (r *Repository) vanReturned(ctx context.Context, vanLoadID string) (float64, error) {
+	rows, _, err := r.secondary().returns.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
 	var back float64
 	for _, ret := range rows {
 		if ret.VanLoadID == vanLoadID && lower(ret.Status) != "cancelled" {
 			back += ret.Quantity
 		}
 	}
-	return round2(back)
+	return round2(back), nil
 }
 
 // VanOnHand is loaded − sold + outlet returns for one van load.
@@ -252,12 +276,20 @@ func (r *Repository) VanOnHand(vanLoadID string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return round2(math.Max(0, load.Quantity-r.vanSold(ctx, vanLoadID)+r.vanReturned(ctx, vanLoadID))), nil
+	sold, err := r.vanSold(ctx, vanLoadID)
+	if err != nil {
+		return 0, err
+	}
+	back, err := r.vanReturned(ctx, vanLoadID)
+	if err != nil {
+		return 0, err
+	}
+	return round2(math.Max(0, load.Quantity-sold+back)), nil
 }
 
 /* ───────────────────────── secondary invoices ──────────────────────── */
 
-func (r *Repository) ListSecondaryInvoices(f DocFilter) ([]models.SecondaryInvoice, int) {
+func (r *Repository) ListSecondaryInvoices(f DocFilter) ([]models.SecondaryInvoice, int, error) {
 	return r.secondary().invoices.list(r.bg(), f)
 }
 
@@ -267,37 +299,46 @@ func (r *Repository) GetSecondaryInvoice(id string) (models.SecondaryInvoice, er
 
 // OutletOutstanding is the live receivable: the outstanding of every confirmed
 // invoice for the outlet. Recomputed, never incremented, so it self-heals.
-func (r *Repository) OutletOutstanding(outletID string) float64 {
-	rows, _ := r.secondary().invoices.list(r.bg(), DocFilter{OutletID: outletID, Limit: 5000})
+func (r *Repository) OutletOutstanding(outletID string) (float64, error) {
+	rows, _, err := r.secondary().invoices.list(r.bg(), DocFilter{OutletID: outletID, Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
 	var total float64
 	for _, inv := range rows {
 		if isConfirmedInvoice(inv.Status) {
 			total += inv.OutstandingUGX
 		}
 	}
-	return round2(total)
+	return round2(total), nil
 }
 
 // invoiceOutstanding is amount − collections − credited returns, floored at 0.
-func (r *Repository) invoiceOutstanding(ctx context.Context, inv models.SecondaryInvoice) float64 {
+func (r *Repository) invoiceOutstanding(ctx context.Context, inv models.SecondaryInvoice) (float64, error) {
 	if !isConfirmedInvoice(inv.Status) {
-		return 0
+		return 0, nil
 	}
 	s := r.secondary()
 	paid := 0.0
-	cols, _ := s.collects.list(ctx, DocFilter{RefID: inv.ID, Limit: 5000})
+	cols, _, err := s.collects.list(ctx, DocFilter{RefID: inv.ID, Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
 	for _, c := range cols {
 		if lower(c.Status) != "void" {
 			paid += c.AmountUGX
 		}
 	}
-	rets, _ := s.returns.list(ctx, DocFilter{RefID: inv.ID, Limit: 5000})
+	rets, _, err := s.returns.list(ctx, DocFilter{RefID: inv.ID, Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
 	for _, ret := range rets {
 		if lower(ret.Status) == "credited" {
 			paid += ret.CreditAmountUGX
 		}
 	}
-	return round2(math.Max(0, inv.AmountUGX-paid))
+	return round2(math.Max(0, inv.AmountUGX-paid)), nil
 }
 
 // refreshInvoiceLogged is refreshInvoice for an invoice the request did not
@@ -319,7 +360,9 @@ func (r *Repository) refreshInvoice(ctx context.Context, id string) (models.Seco
 	if err != nil {
 		return inv, err
 	}
-	inv.OutstandingUGX = r.invoiceOutstanding(ctx, inv)
+	if inv.OutstandingUGX, err = r.invoiceOutstanding(ctx, inv); err != nil {
+		return inv, err
+	}
 	if inv.OutstandingUGX <= 0.009 && lower(inv.Status) == "invoiced" {
 		inv.Status = "paid"
 	} else if inv.OutstandingUGX > 0.009 && lower(inv.Status) == "paid" {
@@ -340,7 +383,13 @@ func (r *Repository) refreshOutletBalance(ctx context.Context, outletID string) 
 	if outletID == "" {
 		return
 	}
-	total := r.OutletOutstanding(outletID)
+	// Like the write below, a failed read of the balance is logged: the write
+	// that triggered the refresh is already saved.
+	total, err := r.OutletOutstanding(outletID)
+	if err != nil {
+		slog.ErrorContext(ctx, "dms: outlet balance not refreshed", "outlet", outletID, "err", err)
+		return
+	}
 	if r.pool != nil {
 		// The outlet's balance is a cached roll-up recomputed on every invoice
 		// change; the write that triggered it is already saved, so a failure
@@ -359,21 +408,30 @@ func (r *Repository) refreshOutletBalance(ctx context.Context, outletID string) 
 	}
 }
 
-func (r *Repository) findScheme(ctx context.Context, ref string) (models.Scheme, bool) {
+// findScheme looks a scheme up by id, then by name. Not finding it is
+// (_, false, nil); a failed read is an error.
+func (r *Repository) findScheme(ctx context.Context, ref string) (models.Scheme, bool, error) {
 	if ref == "" {
-		return models.Scheme{}, false
+		return models.Scheme{}, false, nil
 	}
 	s := r.secondary()
-	if sch, err := s.schemes.get(ctx, ref); err == nil {
-		return sch, true
+	sch, err := s.schemes.get(ctx, ref)
+	if err == nil {
+		return sch, true, nil
 	}
-	rows, _ := s.schemes.list(ctx, DocFilter{Limit: 5000})
+	if !errors.Is(err, ErrNotFound) {
+		return models.Scheme{}, false, err
+	}
+	rows, _, err := s.schemes.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		return models.Scheme{}, false, err
+	}
 	for _, sch := range rows {
 		if lower(sch.Name) == lower(ref) {
-			return sch, true
+			return sch, true, nil
 		}
 	}
-	return models.Scheme{}, false
+	return models.Scheme{}, false, nil
 }
 
 func schemeEligible(sch models.Scheme, o models.Outlet) bool {
@@ -455,15 +513,19 @@ func (r *Repository) validateInvoice(ctx context.Context, in *SecondaryInvoiceIn
 	}
 	outlet, err := r.GetOutlet(in.OutletID)
 	if err != nil {
-		return invalid("outlet %q not found", in.OutletID)
+		return missingRef(err, "outlet %q not found", in.OutletID)
 	}
 	if err := normaliseSecondaryInvoice(&in.SecondaryInvoice); err != nil {
 		return err
 	}
 	// Default the selling rep from the beat when the form left it blank.
 	if strings.TrimSpace(in.RepID) == "" && strings.TrimSpace(in.BeatID) != "" {
-		if beat, err := r.GetBeat(in.BeatID); err == nil {
+		beat, err := r.GetBeat(in.BeatID)
+		switch {
+		case err == nil:
 			in.RepID = beat.RepID
+		case !errors.Is(err, ErrNotFound):
+			return err
 		}
 	}
 	if in.AmountUGX <= 0 {
@@ -478,7 +540,7 @@ func (r *Repository) validateInvoice(ctx context.Context, in *SecondaryInvoiceIn
 	if in.VanLoadID != "" && in.Quantity > 0 {
 		onVan, err := r.VanOnHand(in.VanLoadID)
 		if err != nil {
-			return invalid("van load %q not found", in.VanLoadID)
+			return missingRef(err, "van load %q not found", in.VanLoadID)
 		}
 		if existing != nil && existing.VanLoadID == in.VanLoadID && isConfirmedInvoice(existing.Status) {
 			onVan += existing.Quantity
@@ -500,7 +562,10 @@ func (r *Repository) validateInvoice(ctx context.Context, in *SecondaryInvoiceIn
 		if lower(outlet.KYCStatus) != "approved" {
 			return conflictf("outlet %s is cash-only until KYC is approved", outlet.ID)
 		}
-		current := r.OutletOutstanding(outlet.ID)
+		current, err := r.OutletOutstanding(outlet.ID)
+		if err != nil {
+			return err
+		}
 		if existing != nil && isConfirmedInvoice(existing.Status) {
 			current -= existing.OutstandingUGX
 		}
@@ -522,7 +587,10 @@ func (r *Repository) validateInvoice(ctx context.Context, in *SecondaryInvoiceIn
 	}
 	// Scheme eligibility and budget.
 	if in.SchemeID != "" {
-		sch, ok := r.findScheme(ctx, in.SchemeID)
+		sch, ok, err := r.findScheme(ctx, in.SchemeID)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return invalid("scheme %q not found", in.SchemeID)
 		}
@@ -572,8 +640,14 @@ func (r *Repository) UpdateSecondaryInvoice(id string, in SecondaryInvoiceInput)
 	}
 	inv := in.SecondaryInvoice
 	inv.ID, inv.CreatedAt, inv.UpdatedAt = cur.ID, cur.CreatedAt, now()
-	if lower(inv.Status) == "void" && r.invoiceHasCollections(ctx, id) {
-		return cur, conflictf("invoice %s has collections against it; void those first", id)
+	if lower(inv.Status) == "void" {
+		has, err := r.invoiceHasCollections(ctx, id)
+		if err != nil {
+			return cur, err
+		}
+		if has {
+			return cur, conflictf("invoice %s has collections against it; void those first", id)
+		}
 	}
 	if err := s.invoices.update(ctx, inv); err != nil {
 		return cur, err
@@ -585,14 +659,17 @@ func (r *Repository) UpdateSecondaryInvoice(id string, in SecondaryInvoiceInput)
 	return out, err
 }
 
-func (r *Repository) invoiceHasCollections(ctx context.Context, id string) bool {
-	cols, _ := r.secondary().collects.list(ctx, DocFilter{RefID: id, Limit: 1})
+func (r *Repository) invoiceHasCollections(ctx context.Context, id string) (bool, error) {
+	cols, _, err := r.secondary().collects.list(ctx, DocFilter{RefID: id, Limit: 5000})
+	if err != nil {
+		return false, err
+	}
 	for _, c := range cols {
 		if lower(c.Status) != "void" {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (r *Repository) DeleteSecondaryInvoice(id string) error {
@@ -614,7 +691,7 @@ func (r *Repository) DeleteSecondaryInvoice(id string) error {
 
 /* ─────────────────────────── collections ───────────────────────────── */
 
-func (r *Repository) ListCollections(f DocFilter) ([]models.Collection, int) {
+func (r *Repository) ListCollections(f DocFilter) ([]models.Collection, int, error) {
 	return r.secondary().collects.list(r.bg(), f)
 }
 
@@ -632,7 +709,7 @@ func (r *Repository) validateCollection(ctx context.Context, in *models.Collecti
 	}
 	inv, err := r.secondary().invoices.get(ctx, in.InvoiceID)
 	if err != nil {
-		return inv, invalid("invoice %q not found", in.InvoiceID)
+		return inv, missingRef(err, "invoice %q not found", in.InvoiceID)
 	}
 	if !isConfirmedInvoice(inv.Status) {
 		return inv, conflictf("invoice %s is %s; only a confirmed invoice takes a payment", inv.ID, inv.Status)
@@ -738,7 +815,7 @@ func ReturnReasons() []string {
 	return []string{"unsold-slow-mover", "expired", "damaged-in-transit", "quality-complaint", "other"}
 }
 
-func (r *Repository) ListOutletReturns(f DocFilter) ([]models.OutletReturn, int) {
+func (r *Repository) ListOutletReturns(f DocFilter) ([]models.OutletReturn, int, error) {
 	return r.secondary().returns.list(r.bg(), f)
 }
 
@@ -759,7 +836,7 @@ func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn
 	if in.InvoiceID != "" {
 		inv, err := r.secondary().invoices.get(ctx, in.InvoiceID)
 		if err != nil {
-			return invalid("invoice %q not found", in.InvoiceID)
+			return missingRef(err, "invoice %q not found", in.InvoiceID)
 		}
 		if in.OutletID == "" {
 			in.OutletID = inv.OutletID
@@ -775,7 +852,7 @@ func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn
 		return invalid("a return needs an outlet")
 	}
 	if _, err := r.GetOutlet(in.OutletID); err != nil {
-		return invalid("outlet %q not found", in.OutletID)
+		return missingRef(err, "outlet %q not found", in.OutletID)
 	}
 	return nil
 }
@@ -848,7 +925,7 @@ func (r *Repository) DeleteOutletReturn(id string) error {
 
 /* ─────────────────────── van reconciliations ───────────────────────── */
 
-func (r *Repository) ListVanRecons(f DocFilter) ([]models.VanRecon, int) {
+func (r *Repository) ListVanRecons(f DocFilter) ([]models.VanRecon, int, error) {
 	return r.secondary().recons.list(r.bg(), f)
 }
 
@@ -866,10 +943,18 @@ func (r *Repository) closeVanRecon(ctx context.Context, in *models.VanRecon) err
 	if in.VanLoadID != "" {
 		load, err := r.secondary().vanLoads.get(ctx, in.VanLoadID)
 		if err != nil {
-			return invalid("van load %q not found", in.VanLoadID)
+			return missingRef(err, "van load %q not found", in.VanLoadID)
 		}
 		in.LoadedQty = load.Quantity
-		in.SoldQty = round2(r.vanSold(ctx, in.VanLoadID) - r.vanReturned(ctx, in.VanLoadID))
+		sold, err := r.vanSold(ctx, in.VanLoadID)
+		if err != nil {
+			return err
+		}
+		back, err := r.vanReturned(ctx, in.VanLoadID)
+		if err != nil {
+			return err
+		}
+		in.SoldQty = round2(sold - back)
 		if in.VanID == "" {
 			in.VanID = load.VehicleID
 		}
@@ -959,7 +1044,7 @@ func (r *Repository) DeleteVanRecon(id string) error {
 
 /* ──────────────────────────── schemes ──────────────────────────────── */
 
-func (r *Repository) ListSchemes(f DocFilter) ([]models.Scheme, int) {
+func (r *Repository) ListSchemes(f DocFilter) ([]models.Scheme, int, error) {
 	return r.secondary().schemes.list(r.bg(), f)
 }
 
@@ -969,9 +1054,16 @@ func (r *Repository) refreshScheme(ctx context.Context, id string) {
 	s := r.secondary()
 	sch, err := s.schemes.get(ctx, id)
 	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			slog.ErrorContext(ctx, "dms: scheme redemption not refreshed", "scheme", id, "err", err)
+		}
 		return
 	}
-	rows, _ := s.invoices.list(ctx, DocFilter{Limit: 5000})
+	rows, _, err := s.invoices.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		slog.ErrorContext(ctx, "dms: scheme redemption not refreshed", "scheme", id, "err", err)
+		return
+	}
 	var value, volume float64
 	for _, inv := range rows {
 		if inv.SchemeID == id && isConfirmedInvoice(inv.Status) {
@@ -1036,7 +1128,10 @@ func (r *Repository) UpdateScheme(id string, in models.Scheme) (models.Scheme, e
 func (r *Repository) DeleteScheme(id string) error {
 	ctx := r.bg()
 	s := r.secondary()
-	rows, _ := s.invoices.list(ctx, DocFilter{Limit: 5000})
+	rows, _, err := s.invoices.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		return err
+	}
 	for _, inv := range rows {
 		if inv.SchemeID == id && isConfirmedInvoice(inv.Status) {
 			return conflictf("scheme %s has been redeemed on invoice %s; set it inactive instead", id, inv.ID)
@@ -1105,23 +1200,36 @@ func autoActualsEnabled(in *models.RepTarget) bool {
 
 // refreshRepTargetActuals rolls volume/collection/onboarding (and per-SKU
 // actuals) from secondary invoices and collections for the target period.
-func (r *Repository) refreshRepTargetActuals(ctx context.Context, in *models.RepTarget) {
+//
+// A failed read is returned: actuals of zero would read as a rep who sold
+// nothing. An unknown rep is not an error — the target then counts every beat.
+func (r *Repository) refreshRepTargetActuals(ctx context.Context, in *models.RepTarget) error {
 	if !autoActualsEnabled(in) {
-		return
+		return nil
 	}
 	period := strings.TrimSpace(in.Period)
 	if period == "" {
-		return
+		return nil
 	}
 	beatID := ""
-	if rep, err := r.GetRep(in.RepID); err == nil {
+	rep, err := r.GetRep(in.RepID)
+	switch {
+	case err == nil:
 		beatID = rep.BeatID
 		if in.RepName == "" {
 			in.RepName = rep.Name
 		}
+	case !errors.Is(err, ErrNotFound):
+		return err
 	}
-	invoices, _ := r.secondary().invoices.list(ctx, DocFilter{Limit: 5000})
-	collections, _ := r.secondary().collects.list(ctx, DocFilter{Limit: 5000})
+	invoices, _, err := r.secondary().invoices.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		return err
+	}
+	collections, _, err := r.secondary().collects.list(ctx, DocFilter{Limit: 5000})
+	if err != nil {
+		return err
+	}
 
 	firstSale := map[string]string{} // outlet → earliest confirmed invoice date
 	skuQty := map[string]float64{}
@@ -1139,7 +1247,11 @@ func (r *Repository) refreshRepTargetActuals(ctx context.Context, in *models.Rep
 			continue
 		}
 		if beatID != "" && inv.BeatID == "" {
-			if out, err := r.GetOutlet(inv.OutletID); err == nil && out.BeatID != beatID {
+			out, err := r.GetOutlet(inv.OutletID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if err == nil && out.BeatID != beatID {
 				continue
 			}
 		}
@@ -1165,9 +1277,8 @@ func (r *Repository) refreshRepTargetActuals(ctx context.Context, in *models.Rep
 
 	// Onboarded = outlets whose first confirmed sale in this beat falls in period.
 	onboarded := 0.0
-	allInvoices, _ := r.secondary().invoices.list(ctx, DocFilter{Limit: 5000})
 	earliest := map[string]string{}
-	for _, inv := range allInvoices {
+	for _, inv := range invoices {
 		if !isConfirmedInvoice(inv.Status) {
 			continue
 		}
@@ -1192,12 +1303,15 @@ func (r *Repository) refreshRepTargetActuals(ctx context.Context, in *models.Rep
 	for i := range in.SkuLines {
 		in.SkuLines[i].VolumeActual = round2(skuQty[in.SkuLines[i].ItemID])
 	}
+	return nil
 }
 
 func (r *Repository) CreateRepTarget(in models.RepTarget) (models.RepTarget, error) {
 	ctx := r.bg()
 	s := r.secondary()
-	r.refreshRepTargetActuals(ctx, &in)
+	if err := r.refreshRepTargetActuals(ctx, &in); err != nil {
+		return models.RepTarget{}, err
+	}
 	if err := computeTarget(&in); err != nil {
 		return models.RepTarget{}, err
 	}
@@ -1220,7 +1334,9 @@ func (r *Repository) UpdateRepTarget(id string, in models.RepTarget) (models.Rep
 	if lower(cur.Status) == "closed" && lower(in.Status) != "active" {
 		return cur, conflictf("target %s is closed", id)
 	}
-	r.refreshRepTargetActuals(ctx, &in)
+	if err := r.refreshRepTargetActuals(ctx, &in); err != nil {
+		return cur, err
+	}
 	if err := computeTarget(&in); err != nil {
 		return cur, err
 	}
@@ -1228,14 +1344,19 @@ func (r *Repository) UpdateRepTarget(id string, in models.RepTarget) (models.Rep
 	return in, s.targets.update(ctx, in)
 }
 
-func (r *Repository) ListRepTargets(f DocFilter) ([]models.RepTarget, int) {
+func (r *Repository) ListRepTargets(f DocFilter) ([]models.RepTarget, int, error) {
 	ctx := r.bg()
-	items, total := r.secondary().targets.list(ctx, f)
+	items, total, err := r.secondary().targets.list(ctx, f)
+	if err != nil {
+		return nil, 0, err
+	}
 	for i := range items {
-		r.refreshRepTargetActuals(ctx, &items[i])
+		if err := r.refreshRepTargetActuals(ctx, &items[i]); err != nil {
+			return nil, 0, err
+		}
 		_ = computeTarget(&items[i])
 	}
-	return items, total
+	return items, total, nil
 }
 
 func (r *Repository) GetRepTarget(id string) (models.RepTarget, error) {
@@ -1244,7 +1365,9 @@ func (r *Repository) GetRepTarget(id string) (models.RepTarget, error) {
 	if err != nil {
 		return item, err
 	}
-	r.refreshRepTargetActuals(ctx, &item)
+	if err := r.refreshRepTargetActuals(ctx, &item); err != nil {
+		return item, err
+	}
 	_ = computeTarget(&item)
 	return item, nil
 }
@@ -1255,7 +1378,7 @@ func (r *Repository) DeleteRepTarget(id string) error {
 
 /* ───────────────────────── damage claims ───────────────────────────── */
 
-func (r *Repository) ListDamageClaims(f DocFilter) ([]models.DamageClaim, int) {
+func (r *Repository) ListDamageClaims(f DocFilter) ([]models.DamageClaim, int, error) {
 	return r.secondary().claims.list(r.bg(), f)
 }
 
@@ -1267,7 +1390,7 @@ func (r *Repository) validateClaim(ctx context.Context, in *models.DamageClaim) 
 	if in.OutletReturnID != "" {
 		ret, err := r.secondary().returns.get(ctx, in.OutletReturnID)
 		if err != nil {
-			return invalid("outlet return %q not found", in.OutletReturnID)
+			return missingRef(err, "outlet return %q not found", in.OutletReturnID)
 		}
 		if in.ItemID == "" {
 			in.ItemID = ret.ItemID

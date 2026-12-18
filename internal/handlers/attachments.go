@@ -98,7 +98,11 @@ func (h *API) UploadAttachment(c *gin.Context) {
 }
 
 func (h *API) ListAttachments(c *gin.Context) {
-	items := h.Repo.ListAttachments(c.Query("ownerType"), c.Query("ownerId"))
+	items, err := h.Repo.ListAttachments(c.Query("ownerType"), c.Query("ownerId"))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	for i := range items {
 		items[i].URL = h.attachmentURL(items[i].ID)
 	}
@@ -107,7 +111,11 @@ func (h *API) ListAttachments(c *gin.Context) {
 
 // ListExecutionPhotos returns attachments linked to a retail-execution task.
 func (h *API) ListExecutionPhotos(c *gin.Context) {
-	items := h.Repo.ListAttachments("execution", c.Param("id"))
+	items, err := h.Repo.ListAttachments("execution", c.Param("id"))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	for i := range items {
 		items[i].URL = h.attachmentURL(items[i].ID)
 	}
@@ -117,7 +125,7 @@ func (h *API) ListExecutionPhotos(c *gin.Context) {
 func (h *API) DownloadAttachment(c *gin.Context) {
 	a, err := h.Repo.GetAttachment(c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	if h.Storage == nil {

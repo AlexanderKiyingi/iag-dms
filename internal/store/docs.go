@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -89,7 +91,7 @@ func newDocTable[T doc](pool *pgxpool.Pool, table string) *docTable[T] {
 	return &docTable[T]{table: table, pool: pool, rows: map[string]T{}}
 }
 
-func (d *docTable[T]) list(ctx context.Context, f DocFilter) ([]T, int) {
+func (d *docTable[T]) list(ctx context.Context, f DocFilter) ([]T, int, error) {
 	if f.Limit <= 0 {
 		f.Limit = 500
 	}
@@ -108,7 +110,8 @@ func (d *docTable[T]) list(ctx context.Context, f DocFilter) ([]T, int) {
 			}
 			all = append(all, row)
 		}
-		return paginate(all, ListOpts{Limit: f.Limit, Offset: f.Offset})
+		items, total := paginate(all, ListOpts{Limit: f.Limit, Offset: f.Offset})
+		return items, total, nil
 	}
 	where := `($1 = '' OR status = $1) AND ($2 = '' OR outlet_id = $2) AND ($3 = '' OR ref_id = $3)`
 	args := []any{f.Status, f.OutletID, f.RefID}
@@ -128,21 +131,24 @@ func (d *docTable[T]) list(ctx context.Context, f DocFilter) ([]T, int) {
 		WHERE %s
 		ORDER BY created_at DESC, id DESC`, d.table, where), args...)
 	if err != nil {
-		return nil, 0
+		return nil, 0, fmt.Errorf("list %s: %w", d.table, err)
 	}
-	defer rows.Close()
-	var all []T
-	for rows.Next() {
-		var raw []byte
-		if rows.Scan(&raw) != nil {
-			continue
-		}
+	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (T, error) {
 		var row T
-		if json.Unmarshal(raw, &row) == nil {
-			all = append(all, row)
+		var raw []byte
+		if err := r.Scan(&raw); err != nil {
+			return row, err
 		}
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return row, fmt.Errorf("decode %s row: %w", d.table, err)
+		}
+		return row, nil
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list %s: %w", d.table, err)
 	}
-	return paginate(all, ListOpts{Limit: f.Limit, Offset: f.Offset})
+	items, total := paginate(all, ListOpts{Limit: f.Limit, Offset: f.Offset})
+	return items, total, nil
 }
 
 func (d *docTable[T]) get(ctx context.Context, id string) (T, error) {
@@ -158,7 +164,12 @@ func (d *docTable[T]) get(ctx context.Context, id string) (T, error) {
 	}
 	var raw []byte
 	if err := d.pool.QueryRow(ctx, fmt.Sprintf(`SELECT doc FROM %s WHERE id = $1`, d.table), id).Scan(&raw); err != nil {
-		return zero, ErrNotFound
+		// Only a missing row is "not found"; a failed read is an error, so an
+		// outage is not reported to the user as a record that does not exist.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return zero, ErrNotFound
+		}
+		return zero, fmt.Errorf("get %s %s: %w", d.table, id, err)
 	}
 	var row T
 	if err := json.Unmarshal(raw, &row); err != nil {

@@ -29,15 +29,15 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 		t.Fatalf("created ref = %q", a.FleetTripRef)
 	}
 
-	got, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA))
+	got, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA))
 	if total != 1 || got[0].ID != a.ID {
 		t.Fatalf("filter by trip: %d rows %+v", total, got)
 	}
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, "nope-"+sfx)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, "nope-"+sfx)); total != 0 {
 		t.Fatalf("unknown trip matched %d rows", total)
 	}
 	// Filter combines with the others.
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{Status: "returned"}, tripA)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{Status: "returned"}, tripA)); total != 0 {
 		t.Fatalf("status+trip matched %d rows", total)
 	}
 
@@ -59,7 +59,7 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 	if _, err := r.UpdateVanLoad(b.ID, edit, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripB)); total != 1 || got[0].ID != b.ID {
+	if got, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripB)); total != 1 || got[0].ID != b.ID {
 		t.Fatalf("filter after set: %d %+v", total, got)
 	}
 
@@ -69,7 +69,7 @@ func checkTripFilterAndMerge(t *testing.T, r *Repository, sfx string) {
 	if upd, err := r.UpdateVanLoad(a.ID, edit, true); err != nil || upd.FleetTripRef != "" {
 		t.Fatalf("clear: %v %q", err, upd.FleetTripRef)
 	}
-	if _, total := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA)); total != 0 {
+	if _, total, _ := r.ListVanLoads(VanLoadTripFilter(DocFilter{}, tripA)); total != 0 {
 		t.Fatalf("cleared ref still matched %d rows", total)
 	}
 }

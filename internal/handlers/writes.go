@@ -58,7 +58,7 @@ func (h *API) GetInvoice(c *gin.Context) {
 	}
 	item, err := h.Repo.GetInvoice(id)
 	if err != nil {
-		notFound(c)
+		writeStoreErr(c, err, loadFailed)
 		return
 	}
 	h.recordAudit(c, "GetInvoice", store.AuditDetail("invoice", item.ID, "read"))
@@ -66,7 +66,11 @@ func (h *API) GetInvoice(c *gin.Context) {
 }
 
 func (h *API) ListVisitReports(c *gin.Context) {
-	items, total := h.Repo.ListVisitReports(listOpts(c))
+	items, total, err := h.Repo.ListVisitReports(listOpts(c))
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	paginated(c, items, total)
 }
 
@@ -227,7 +231,14 @@ func (h *API) DeleteOutlet(c *gin.Context) {
 
 func (h *API) DeleteOrder(c *gin.Context) {
 	id := c.Param("id")
-	if ord, err := h.Repo.GetOrder(id); err == nil && strings.EqualFold(ord.Status, "delivered") {
+	// The guard's read must succeed: a failed read is not "not delivered".
+	// An unknown id falls through, and the delete answers 404.
+	ord, err := h.Repo.GetOrder(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreErr(c, err, "delete failed")
+		return
+	}
+	if err == nil && strings.EqualFold(ord.Status, "delivered") {
 		conflict(c, "delivered orders cannot be deleted")
 		return
 	}
@@ -256,7 +267,12 @@ func (h *API) DeleteDispatch(c *gin.Context) {
 
 func (h *API) DeleteInvoice(c *gin.Context) {
 	id := c.Param("id")
-	if inv, err := h.Repo.GetInvoice(id); err == nil && strings.EqualFold(inv.Status, "paid") {
+	inv, err := h.Repo.GetInvoice(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeStoreErr(c, err, "delete failed")
+		return
+	}
+	if err == nil && strings.EqualFold(inv.Status, "paid") {
 		conflict(c, "paid invoices cannot be deleted")
 		return
 	}
@@ -275,6 +291,10 @@ func (h *API) deleteEntity(c *gin.Context, entity string, del func(string) error
 	h.recordAudit(c, "Delete "+entity, store.AuditDetail(entity, id, "deleted"))
 	c.Status(http.StatusNoContent)
 }
+
+// loadFailed is what a caller sees when a read fails. The cause is logged by
+// writeStoreErr; a failed read is never answered with an empty 200.
+const loadFailed = "load failed"
 
 // writeStoreErr maps a store error to the right HTTP status.
 func writeStoreErr(c *gin.Context, err error, failMsg string) {
@@ -344,7 +364,11 @@ func (h *API) ExportPage(c *gin.Context) {
 	}
 	var body models.ExportInput
 	_ = c.ShouldBindJSON(&body)
-	payload := h.Repo.ExportPage(page, body.Format)
+	payload, err := h.Repo.ExportPage(page, body.Format)
+	if err != nil {
+		writeStoreErr(c, err, loadFailed)
+		return
+	}
 	c.JSON(http.StatusOK, payload)
 }
 

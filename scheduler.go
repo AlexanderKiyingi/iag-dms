@@ -26,7 +26,12 @@ func runReportScheduler(ctx context.Context, repo *store.Repository, bus *events
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for _, s := range repo.DueReportSchedules() {
+			due, err := repo.DueReportSchedules()
+			if err != nil {
+				slog.ErrorContext(ctx, "due report schedules not read", "err", err)
+				continue
+			}
+			for _, s := range due {
 				run, err := repo.RunReport(models.ReportRunInput{
 					TemplateID: s.TemplateID,
 					Name:       s.Name,
