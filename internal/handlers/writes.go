@@ -26,6 +26,24 @@ func (h *API) PatchOutlet(c *gin.Context) {
 		badRequest(c, "at least one field required")
 		return
 	}
+	if patch.FinanceCustomerCode != nil {
+		// A form sends every field back; an unchanged link needs no check, so
+		// editing a directly invoiced outlet does not depend on Finance being up.
+		cur, err := h.Repo.GetOutlet(c.Param("id"))
+		if err != nil {
+			writeStoreErr(c, err, "update failed")
+			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(*patch.FinanceCustomerCode), cur.FinanceCustomerCode) {
+			code, ok := h.checkFinanceCustomer(c, *patch.FinanceCustomerCode)
+			if !ok {
+				return
+			}
+			patch.FinanceCustomerCode = &code
+		} else {
+			patch.FinanceCustomerCode = &cur.FinanceCustomerCode
+		}
+	}
 	item, err := h.Repo.PatchOutlet(c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

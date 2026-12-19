@@ -39,14 +39,16 @@ func pageOf[T any](all []T, err error, opts ListOpts) ([]T, int, error) {
 
 func (r *Repository) pgListDistributors(ctx context.Context, opts ListOpts) ([]models.Distributor, int, error) {
 	opts = defaultLimit(opts)
-	q := `SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at
+	q := `SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at,
+		       finance_customer_code
 		FROM dms_distributors WHERE ($1 = '' OR status = $1)
 		AND ($2 = '' OR id ILIKE '%'||$2||'%' OR name ILIKE '%'||$2||'%' OR region ILIKE '%'||$2||'%')
 		ORDER BY revenue_ugx DESC`
 	all, err := queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.Distributor, error) {
 		var d models.Distributor
 		var onboarded *time.Time
-		err := row.Scan(&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded)
+		err := row.Scan(&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded,
+			&d.FinanceCustomerCode)
 		if onboarded != nil {
 			d.OnboardedAt = *onboarded
 		}
@@ -60,20 +62,23 @@ func (r *Repository) pgCreateDistributor(ctx context.Context, in models.Distribu
 	if err != nil {
 		return models.Distributor{}, err
 	}
-	d := models.Distributor{ID: id, Name: in.Name, Tier: in.Tier, Region: in.Region, Manager: in.Manager, Status: in.Status, OnboardedAt: now()}
+	d := models.Distributor{ID: id, Name: in.Name, Tier: in.Tier, Region: in.Region, Manager: in.Manager, Status: in.Status, OnboardedAt: now(),
+		FinanceCustomerCode: in.FinanceCustomerCode}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO dms_distributors (id, name, tier, region, manager, status, onboarded_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.OnboardedAt)
-	return d, err
+		INSERT INTO dms_distributors (id, name, tier, region, manager, status, onboarded_at, finance_customer_code)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.OnboardedAt, d.FinanceCustomerCode)
+	return d, financeCodeTaken(err)
 }
 
 func (r *Repository) pgGetDistributor(ctx context.Context, id string) (models.Distributor, error) {
 	var d models.Distributor
 	var onboarded *time.Time
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at
+		SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at,
+		       finance_customer_code
 		FROM dms_distributors WHERE id = $1`, id).Scan(
-		&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded)
+		&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded,
+		&d.FinanceCustomerCode)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return d, ErrNotFound
@@ -90,7 +95,7 @@ func (r *Repository) pgGetDistributor(ctx context.Context, id string) (models.Di
 // in a migration is picked up by list, get and patch alike.
 const outletColumns = `id, name, address, channel, distributor_id, beat_id, qtd_value_ugx, frequency, score, status, lat, lng,
 		contact, phone, radius_m, credit_limit_ugx, payment_terms, price_list, segment, volume_tier, kyc_status,
-		to_char(license_expiry,'YYYY-MM-DD'), notes, outstanding_ugx, attrs`
+		to_char(license_expiry,'YYYY-MM-DD'), notes, outstanding_ugx, attrs, finance_customer_code`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -104,7 +109,7 @@ func scanOutlet(row rowScanner) (models.Outlet, error) {
 	err := row.Scan(&o.ID, &o.Name, &o.Address, &o.Channel, &o.DistributorID, &o.BeatID,
 		&o.QTDValueUGX, &o.Frequency, &o.Score, &o.Status, &lat, &lng,
 		&o.Contact, &o.Phone, &o.RadiusM, &o.CreditLimitUGX, &o.PaymentTerms, &o.PriceList, &o.Segment,
-		&o.VolumeTier, &o.KYCStatus, &licenseExpiry, &o.Notes, &o.OutstandingUGX, &attrs)
+		&o.VolumeTier, &o.KYCStatus, &licenseExpiry, &o.Notes, &o.OutstandingUGX, &attrs, &o.FinanceCustomerCode)
 	if err != nil {
 		return o, err
 	}
@@ -182,11 +187,11 @@ func (r *Repository) pgCreateOutlet(ctx context.Context, in models.OutletInput) 
 	if _, err := r.pool.Exec(ctx, `
 		INSERT INTO dms_outlets (id, name, address, channel, distributor_id, beat_id, lat, lng, status, score, frequency,
 			contact, phone, radius_m, credit_limit_ugx, payment_terms, price_list, segment, volume_tier, kyc_status,
-			license_expiry, notes, attrs)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NULLIF($21,'')::date,$22,$23)`,
+			license_expiry, notes, attrs, finance_customer_code)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NULLIF($21,'')::date,$22,$23,$24)`,
 		o.ID, o.Name, o.Address, o.Channel, o.DistributorID, o.BeatID, o.Lat, o.Lng, o.Status, o.Score, o.Frequency,
 		o.Contact, o.Phone, o.RadiusM, o.CreditLimitUGX, o.PaymentTerms, o.PriceList, o.Segment, o.VolumeTier, o.KYCStatus,
-		o.LicenseExpiry, o.Notes, attrs); err != nil {
+		o.LicenseExpiry, o.Notes, attrs, o.FinanceCustomerCode); err != nil {
 		return models.Outlet{}, err
 	}
 	// The alert is a side note on the dashboard; the outlet is already saved,
