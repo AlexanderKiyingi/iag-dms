@@ -72,6 +72,9 @@ type Distributor struct {
 	RevenueUGX  float64   `json:"revenueUgx"`
 	Status      string    `json:"status"`
 	OnboardedAt time.Time `json:"onboardedAt,omitempty"`
+	// FinanceCustomerCode is the Finance customer this distributor is invoiced
+	// as (decision C1: Finance owns IAG's customers). '' = not linked yet.
+	FinanceCustomerCode string `json:"financeCustomerCode"`
 }
 
 // DistributorInput creates a distributor — the root every outlet is filed
@@ -83,6 +86,46 @@ type DistributorInput struct {
 	Region  string `json:"region"`
 	Manager string `json:"manager"`
 	Status  string `json:"status"`
+	// FinanceCustomerCode links the distributor to its Finance customer.
+	FinanceCustomerCode string `json:"financeCustomerCode"`
+}
+
+// DistributorPatch edits a distributor; nil leaves a field as it is.
+type DistributorPatch struct {
+	Name                *string `json:"name,omitempty"`
+	Tier                *int    `json:"tier,omitempty"`
+	Region              *string `json:"region,omitempty"`
+	Manager             *string `json:"manager,omitempty"`
+	Status              *string `json:"status,omitempty"`
+	FinanceCustomerCode *string `json:"financeCustomerCode,omitempty"`
+}
+
+// IsEmpty reports whether the patch carries nothing to apply.
+func (p DistributorPatch) IsEmpty() bool {
+	return p.Name == nil && p.Tier == nil && p.Region == nil && p.Manager == nil &&
+		p.Status == nil && p.FinanceCustomerCode == nil
+}
+
+// Apply folds the patch into a distributor.
+func (p DistributorPatch) Apply(d *Distributor) {
+	if p.Name != nil {
+		d.Name = *p.Name
+	}
+	if p.Tier != nil {
+		d.Tier = *p.Tier
+	}
+	if p.Region != nil {
+		d.Region = *p.Region
+	}
+	if p.Manager != nil {
+		d.Manager = *p.Manager
+	}
+	if p.Status != nil {
+		d.Status = *p.Status
+	}
+	if p.FinanceCustomerCode != nil {
+		d.FinanceCustomerCode = *p.FinanceCustomerCode
+	}
 }
 
 type Outlet struct {
@@ -115,6 +158,10 @@ type Outlet struct {
 	// collections and outlet returns (migration 0011); never set directly.
 	OutstandingUGX float64        `json:"outstandingUgx"`
 	Attrs          map[string]any `json:"attrs"`
+	// FinanceCustomerCode: set only for an outlet IAG invoices directly; the
+	// Finance customer it is billed as. Outlets are otherwise the
+	// distributor's customers and have none (decision C1).
+	FinanceCustomerCode string `json:"financeCustomerCode"`
 }
 
 // Known price-list / volume-tier labels the distribution desk offers. Stored
@@ -171,6 +218,8 @@ type OutletInput struct {
 	LicenseExpiry  string         `json:"licenseExpiry"`
 	Notes          string         `json:"notes"`
 	Attrs          map[string]any `json:"attrs"`
+
+	FinanceCustomerCode string `json:"financeCustomerCode"`
 }
 
 // OutletPatch uses pointers for the numeric and clearable fields so a caller
@@ -199,6 +248,8 @@ type OutletPatch struct {
 	LicenseExpiry  *string        `json:"licenseExpiry,omitempty"`
 	Notes          *string        `json:"notes,omitempty"`
 	Attrs          map[string]any `json:"attrs,omitempty"`
+
+	FinanceCustomerCode *string `json:"financeCustomerCode,omitempty"`
 }
 
 // IsEmpty reports whether the patch carries nothing to apply.
@@ -207,7 +258,8 @@ func (p OutletPatch) IsEmpty() bool {
 		p.Status == "" && p.Score == "" && p.Frequency == "" && p.Lat == nil && p.Lng == nil &&
 		p.Contact == nil && p.Phone == nil && p.RadiusM == nil && p.CreditLimitUGX == nil &&
 		p.PaymentTerms == nil && p.PriceList == nil && p.Segment == nil && p.VolumeTier == nil &&
-		p.KYCStatus == nil && p.LicenseExpiry == nil && p.Notes == nil && p.Attrs == nil
+		p.KYCStatus == nil && p.LicenseExpiry == nil && p.Notes == nil && p.Attrs == nil &&
+		p.FinanceCustomerCode == nil
 }
 
 // Apply folds the patch into an outlet. Shared by the memory and Postgres
@@ -275,6 +327,9 @@ func (p OutletPatch) Apply(o *Outlet) {
 	}
 	if p.Attrs != nil {
 		o.Attrs = p.Attrs
+	}
+	if p.FinanceCustomerCode != nil {
+		o.FinanceCustomerCode = *p.FinanceCustomerCode
 	}
 }
 

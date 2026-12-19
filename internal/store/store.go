@@ -211,5 +211,6 @@ func outletFromInput(id string, in models.OutletInput) models.Outlet {
 		Segment:      in.Segment,
 		VolumeTier:   models.NormalizeVolumeTier(in.VolumeTier),
 		KYCStatus: kyc, LicenseExpiry: in.LicenseExpiry, Notes: in.Notes, Attrs: attrs,
+		FinanceCustomerCode: in.FinanceCustomerCode,
 	}
 }

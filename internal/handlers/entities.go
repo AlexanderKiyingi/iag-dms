@@ -41,10 +41,19 @@ func (h *API) CreateDistributor(c *gin.Context) {
 		badRequest(c, "name is required")
 		return
 	}
+	code, ok := h.checkFinanceCustomer(c, in.FinanceCustomerCode)
+	if !ok {
+		return
+	}
+	in.FinanceCustomerCode = code
 	d, err := h.Repo.CreateDistributor(in)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidInput) {
 			badRequest(c, err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeStoreErr(c, err, "create distributor failed")
 			return
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create distributor failed")
@@ -88,6 +97,11 @@ func (h *API) CreateOutlet(c *gin.Context) {
 		badRequest(c, "name, channel, and distributorId are required")
 		return
 	}
+	code, ok := h.checkFinanceCustomer(c, in.FinanceCustomerCode)
+	if !ok {
+		return
+	}
+	in.FinanceCustomerCode = code
 	out, err := h.Repo.CreateOutlet(in)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidInput) {

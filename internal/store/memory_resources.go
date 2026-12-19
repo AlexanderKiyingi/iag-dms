@@ -37,9 +37,16 @@ func (m *memoryState) listDistributors(opts ListOpts) ([]models.Distributor, int
 func (m *memoryState) createDistributor(in models.DistributorInput) (models.Distributor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if in.FinanceCustomerCode != "" {
+		for _, d := range m.distributors {
+			if d.FinanceCustomerCode == in.FinanceCustomerCode {
+				return models.Distributor{}, conflictf("that Finance customer is already linked to another distributor")
+			}
+		}
+	}
 	d := models.Distributor{
 		ID: fmt.Sprintf("D-%03d", len(m.distributors)+1), Name: in.Name, Tier: in.Tier, Region: in.Region,
-		Manager: in.Manager, Status: in.Status, OnboardedAt: now(),
+		Manager: in.Manager, Status: in.Status, OnboardedAt: now(), FinanceCustomerCode: in.FinanceCustomerCode,
 	}
 	m.distributors = append(m.distributors, d)
 	return d, nil

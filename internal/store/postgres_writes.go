@@ -31,11 +31,11 @@ func (r *Repository) pgPatchOutlet(ctx context.Context, id string, patch models.
 		UPDATE dms_outlets SET name=$2, address=$3, channel=$4, beat_id=$5, status=$6, score=$7, frequency=$8,
 			lat=$9, lng=$10, contact=$11, phone=$12, radius_m=$13, credit_limit_ugx=$14, payment_terms=$15,
 			price_list=$16, segment=$17, volume_tier=$18, kyc_status=$19, license_expiry=NULLIF($20,'')::date,
-			notes=$21, attrs=$22
+			notes=$21, attrs=$22, finance_customer_code=$23
 		WHERE id=$1`,
 		o.ID, o.Name, o.Address, o.Channel, o.BeatID, o.Status, o.Score, o.Frequency,
 		o.Lat, o.Lng, o.Contact, o.Phone, o.RadiusM, o.CreditLimitUGX, o.PaymentTerms,
-		o.PriceList, o.Segment, o.VolumeTier, o.KYCStatus, o.LicenseExpiry, o.Notes, attrs)
+		o.PriceList, o.Segment, o.VolumeTier, o.KYCStatus, o.LicenseExpiry, o.Notes, attrs, o.FinanceCustomerCode)
 	if err != nil {
 		return models.Outlet{}, err
 	}
