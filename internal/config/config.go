@@ -35,8 +35,14 @@ type Config struct {
 	OperationsConsumerEnabled bool
 	OperationsConsumerTopic   string
 	OperationsConsumerGroupID string
-	FinanceURL                string
-	FileStorageDir            string
+	// FinanceCreditHoldEnabled (FINANCE_CREDIT_HOLD_ENABLED) turns on the
+	// iag.finance consumer for customer credit holds and the refusal of new
+	// orders for a held customer. Off by default.
+	FinanceCreditHoldEnabled bool
+	FinanceTopic             string
+	FinanceConsumerGroupID   string
+	FinanceURL               string
+	FileStorageDir           string
 	// S3-compatible object storage. When these are set the attachment store
 	// uses the bucket; otherwise it falls back to FileStorageDir, which is a
 	// local directory and therefore ephemeral on Railway without a volume.
@@ -84,6 +90,9 @@ func Load() (Config, error) {
 		OperationsConsumerEnabled: strings.EqualFold(os.Getenv("OPERATIONS_CONSUMER_ENABLED"), "true"),
 		OperationsConsumerTopic:   envOr("OPERATIONS_CONSUMER_TOPIC", "iag.operations"),
 		OperationsConsumerGroupID: envOr("OPERATIONS_CONSUMER_GROUP_ID", "iag-dms.operations"),
+		FinanceCreditHoldEnabled:  strings.EqualFold(os.Getenv("FINANCE_CREDIT_HOLD_ENABLED"), "true"),
+		FinanceTopic:              envOr("FINANCE_TOPIC", "iag.finance"),
+		FinanceConsumerGroupID:    envOr("FINANCE_CONSUMER_GROUP_ID", "iag-dms.finance"),
 		FinanceURL:                strings.TrimRight(strings.TrimSpace(os.Getenv("FINANCE_URL")), "/"),
 		FileStorageDir:            envOr("FILE_STORAGE_DIR", "./data/attachments"),
 		S3Endpoint:                envOr("S3_ENDPOINT", ""),

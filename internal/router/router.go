@@ -94,6 +94,9 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.PATCH("/distributors/:id", auth.RequirePerm("dms.admin.update"), api.PatchDistributor)
 	// Finance's customers (decision C1), for linking a distributor or a
 	// directly invoiced outlet.
+	v1.GET("/credit-holds", auth.RequirePerm("dms.view_orders"), api.ListCreditHolds)
+	v1.GET("/credit-holds/:code", auth.RequirePerm("dms.view_orders"), api.GetCreditHold)
+	v1.GET("/outlets/:id/credit-hold", auth.RequirePerm("dms.view_orders"), api.GetOutletCreditHold)
 	v1.GET("/finance/customers", auth.RequirePerm("dms.view_overview"), api.ListFinanceCustomers)
 
 	v1.GET("/outlets/stats", auth.RequirePerm("dms.view_outlets"), api.OutletStats)

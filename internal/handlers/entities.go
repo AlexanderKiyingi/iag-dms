@@ -163,6 +163,9 @@ func (h *API) CreateOrder(c *gin.Context) {
 		badRequest(c, "outletId is required")
 		return
 	}
+	if h.refuseIfOnCreditHold(c, in.OutletID, in.DistributorID) {
+		return
+	}
 	o, err := h.Repo.CreateOrder(in)
 	if err != nil {
 		writeStoreErr(c, err, "create failed")
