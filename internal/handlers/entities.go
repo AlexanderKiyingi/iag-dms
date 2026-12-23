@@ -163,9 +163,8 @@ func (h *API) CreateOrder(c *gin.Context) {
 		badRequest(c, "outletId is required")
 		return
 	}
-	if h.refuseIfOnCreditHold(c, in.OutletID, in.DistributorID, creditOrder{
-		Amount: in.AmountUGX, Currency: "UGX", Ref: in.CreditRef, RaisedBy: actorEmail(c),
-	}) {
+	creditWarning, refused := h.creditHoldAtCreate(c, in.OutletID, in.DistributorID)
+	if refused {
 		return
 	}
 	o, err := h.Repo.CreateOrder(in)
@@ -182,6 +181,13 @@ func (h *API) CreateOrder(c *gin.Context) {
 		}, fmt.Sprintf("dms-order-%v", o.ID))
 	}
 	h.recordAudit(c, "CreateOrder", store.AuditDetail("order", o.ID, "created"))
+	if creditWarning != "" {
+		c.JSON(http.StatusCreated, struct {
+			models.Order
+			CreditWarning string `json:"creditWarning"`
+		}{o, creditWarning})
+		return
+	}
 	c.JSON(http.StatusCreated, o)
 }
 
@@ -192,6 +198,21 @@ func (h *API) PatchOrderStatus(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil || body.Status == "" {
 		badRequest(c, "status is required")
 		return
+	}
+	if body.Status != "draft" {
+		// Moving a draft out of draft confirms the order: Finance's credit check.
+		cur, err := h.Repo.GetOrder(c.Param("id"))
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				notFound(c)
+				return
+			}
+			apierr.JSONStatus(c, http.StatusInternalServerError, "update failed")
+			return
+		}
+		if cur.Status == "draft" && h.refuseAtConfirm(c, cur) {
+			return
+		}
 	}
 	item, err := h.Repo.UpdateOrderStatus(c.Param("id"), body.Status)
 	if err != nil {

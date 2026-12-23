@@ -79,10 +79,9 @@ Registry: [`subrepos.json`](../../../subrepos.json) · Dev port: **4010** (gatew
 
 `FINANCE_CREDIT_HOLD_ENABLED=true` blocks new orders for a customer Finance holds (iag.finance events). A dunning hold always blocks and only Finance releasing it lifts it.
 
-A customer held **only for being over its credit limit** can still place an order Finance has allowed: a customer-level hold cannot see a per-order override. With `FINANCE_CREDIT_CHECK_ENABLED=true` (default off) and `FINANCE_URL` set, `POST /v1/orders` asks Finance (`POST /v1/ar/customers/{code}/credit-check`, service token, `source: "dms"`, the order amount in UGX, the rep's email as `raisedBy`) instead of refusing:
+A customer held **only for being over its credit limit** can still place an order Finance has allowed: a customer-level hold cannot see a per-order override, so with `FINANCE_CREDIT_CHECK_ENABLED=true` (default off) and `FINANCE_URL` set, the check moves to submitting the order:
 
-- Finance allows it (an override covers it, or exposure has fallen): the order is created.
-- Finance refuses: 409 with the usual "over its credit limit; ask Finance for a credit override" message.
-- Finance cannot be reached (or answers an error): 503 "The credit check ... couldn't be done just now ... try again". Fail closed, for credit-limit holds only.
+- `POST /v1/orders`: a credit-limit-only hold saves the draft and the 201 carries a `creditWarning` ("...Finance's credit check will run when it is submitted"). A dunning hold (alone or with the limit) still refuses with 409.
+- `PATCH /v1/orders/:id/status` moving a draft out of draft: Finance is asked (`POST /v1/ar/customers/{code}/credit-check`, service token, `source: "dms"`, `orderRef` = the order's own `SO-` number, `amountUgx` in UGX, the user's email as `raisedBy`). Allowed (an override for that `SO-` number covers it, or exposure has fallen): the move goes ahead. Refused: 409 with the "over its credit limit; ask Finance for a credit override" message. Unreachable or an error: 503 "The credit check ... couldn't be done just now ... try again" (fail closed, credit-limit holds only). A dunning hold blocks here too.
 
-An override is tied to an order reference, and a new order has none until it is saved, so the order body takes an optional `creditRef`: the reference Finance created the override for. Without it Finance has nothing to match. With the check off, or no `FINANCE_URL`, behaviour is the refusal described above. A local database error reading the hold still lets the order through (fail open).
+With the check off, or no `FINANCE_URL`, orders are refused at create as before and submitting is not checked. A local database error reading the hold still lets the order through (fail open).

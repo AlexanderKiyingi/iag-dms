@@ -2,10 +2,13 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/iag/dms/backend/internal/config"
 	"github.com/iag/dms/backend/internal/consumer"
 	dmsdb "github.com/iag/dms/backend/internal/db"
+	"github.com/iag/dms/backend/internal/financeclient"
 	"github.com/iag/dms/backend/internal/migrate"
 	"github.com/iag/dms/backend/internal/models"
 	"github.com/iag/dms/backend/internal/store"
@@ -148,5 +152,124 @@ func TestCreditHoldRefusesNewOrdersLive(t *testing.T) {
 	send(holdEvent(store.CreditHoldType, 3, code, "late hold"))
 	if c, b := order(out.ID); c != http.StatusCreated {
 		t.Fatalf("late hold after release: %d %s", c, b)
+	}
+}
+
+// End to end with the credit check on: an over-limit customer's draft is saved
+// with a warning, submitting it asks Finance with the order's own SO- number,
+// an override on that number lets it through, another order is refused, a
+// dunning hold refuses at create, and an unreachable Finance refuses at submit.
+func TestCreditLimitHoldChecksAtSubmitLive(t *testing.T) {
+	dsn := os.Getenv("DMS_TEST_DSN")
+	if dsn == "" {
+		t.Skip("DMS_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := dmsdb.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := migrate.Up(ctx, pool, db.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	repo := store.New(pool)
+	code := fmt.Sprintf("CUS-L%d", time.Now().UnixNano()%1_000_000)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM dms_orders WHERE outlet_id IN (SELECT id FROM dms_outlets WHERE name LIKE 'CL-test %')`)
+		_, _ = pool.Exec(ctx, `DELETE FROM dms_outlets WHERE name LIKE 'CL-test %'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM dms_distributors WHERE name LIKE 'CL-test %'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM dms_finance_credit_holds WHERE customer_code = $1`, code)
+	})
+	dist, err := repo.CreateDistributor(models.DistributorInput{Name: "CL-test Dist", FinanceCustomerCode: code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := repo.CreateOutlet(models.OutletInput{Name: "CL-test Shop", Channel: "Kiosk", DistributorID: dist.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin := consumer.NewFinance(consumer.FinanceConfig{Brokers: []string{"127.0.0.1:1"}, GroupID: "t", Topic: "t"}, repo)
+	send := func(typ string, ep int, source string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"id":"%s:ent-1:%s:%d","type":"%s","source":"iag.finance","data":{"customerCode":"%s","customerName":"Kampala Premium Beverages","entityId":"ent-1","reason":"x","source":"%s"}}`, typ, code, ep, typ, code, source)
+		if err := fin.Handle(ctx, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var allowedRef atomic.Value
+	allowedRef.Store("")
+	var asked atomic.Value
+	asked.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		ref, _ := b["orderRef"].(string)
+		asked.Store(ref + "|" + fmt.Sprint(b["amount"]))
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"enabled":true,"allowed":%t}`, ref != "" && ref == allowedRef.Load().(string))))
+	}))
+	defer srv.Close()
+	api := &API{Repo: repo, Finance: financeclient.New(financeclient.Config{BaseURL: srv.URL}),
+		Cfg: config.Config{FinanceCreditHoldEnabled: true, FinanceCreditCheckEnabled: true}}
+	create := func(a *API) (int, string) {
+		w := call(a.CreateOrder, http.MethodPost, "/v1/orders", "", `{"outletId":"`+out.ID+`","distributorId":"`+dist.ID+`","amountUgx":450000}`)
+		return w.Code, w.Body.String()
+	}
+	submit := func(a *API, id string) (int, string) {
+		w := call(a.PatchOrderStatus, http.MethodPatch, "/v1/orders/x/status", id, `{"status":"submitted"}`)
+		return w.Code, w.Body.String()
+	}
+	idOf := func(body string) string {
+		var o models.Order
+		if err := json.Unmarshal([]byte(body), &o); err != nil || o.ID == "" {
+			t.Fatalf("order body %s: %v", body, err)
+		}
+		return o.ID
+	}
+
+	send(store.CreditHoldType, 1, "credit_limit")
+	c, b := create(api)
+	if c != http.StatusCreated || !strings.Contains(b, `"creditWarning":"Kampala Premium Beverages is over its credit limit`) {
+		t.Fatalf("create over limit: %d %s", c, b)
+	}
+	first := idOf(b)
+	_, b2 := create(api)
+	second := idOf(b2)
+
+	// Finance has allowed only the first order's number.
+	allowedRef.Store(first)
+	if c, b := submit(api, second); c != http.StatusConflict || !strings.Contains(b, "over its credit limit; ask Finance for a credit override") {
+		t.Fatalf("submit without override: %d %s", c, b)
+	}
+	if got := asked.Load().(string); got != second+"|450000" {
+		t.Fatalf("Finance was asked %q", got)
+	}
+	if c, b := submit(api, first); c != http.StatusOK || !strings.Contains(b, `"status":"submitted"`) {
+		t.Fatalf("submit with override: %d %s", c, b)
+	}
+	if o, _ := repo.GetOrder(second); o.Status != "draft" {
+		t.Fatalf("refused order moved: %s", o.Status)
+	}
+
+	// Finance unreachable: 503, order stays a draft.
+	down := &API{Repo: repo, Finance: financeclient.New(financeclient.Config{BaseURL: "http://127.0.0.1:1"}), Cfg: api.Cfg}
+	if c, b := submit(down, second); c != http.StatusServiceUnavailable || !strings.Contains(b, "couldn't be done") {
+		t.Fatalf("unreachable: %d %s", c, b)
+	}
+
+	// Check off: refused at create exactly as before.
+	off := &API{Repo: repo, Finance: api.Finance, Cfg: config.Config{FinanceCreditHoldEnabled: true}}
+	if c, b := create(off); c != http.StatusConflict || !strings.Contains(b, "over its credit limit") {
+		t.Fatalf("check off: %d %s", c, b)
+	}
+
+	// A dunning hold as well: refused at create, and blocked at submit.
+	send(store.CreditHoldType, 2, "dunning")
+	if c, _ := create(api); c != http.StatusConflict {
+		t.Fatalf("dunning at create: %d", c)
+	}
+	if c, _ := submit(api, second); c != http.StatusConflict {
+		t.Fatalf("dunning at submit: %d", c)
 	}
 }

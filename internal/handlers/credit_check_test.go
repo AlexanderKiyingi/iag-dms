@@ -13,6 +13,7 @@ import (
 	"github.com/iag/dms/backend/internal/config"
 	"github.com/iag/dms/backend/internal/ctxkeys"
 	"github.com/iag/dms/backend/internal/financeclient"
+	"github.com/iag/dms/backend/internal/models"
 	"github.com/iag/dms/backend/internal/platformauth"
 	"github.com/iag/dms/backend/internal/store"
 )
@@ -113,5 +114,48 @@ func TestCreditLimitHold_SwitchOffKeepsToday(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("Finance asked %d times with the check off", calls)
+	}
+}
+
+func decideCreate(h *API, hold store.CreditHold) (warning string, refused bool, code int, body string) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/orders", nil)
+	warning, refused = h.createDecision(c, hold)
+	return warning, refused, w.Code, w.Body.String()
+}
+
+// At create, a credit-limit-only hold saves the draft with a warning (check on);
+// dunning refuses; with the check off it refuses as before.
+func TestCreateOrder_CreditLimitHoldWarnsDunningRefuses(t *testing.T) {
+	var calls int32
+	on := &API{Cfg: config.Config{FinanceCreditCheckEnabled: true}, Finance: financeStub(t, 200, `{"allowed":false}`, &calls, nil)}
+	warn, refused, _, _ := decideCreate(on, holdWith(store.CreditSourceCreditLimit))
+	if refused || !strings.Contains(warn, "over its credit limit") || !strings.Contains(warn, "when it is submitted") {
+		t.Fatalf("warn=%q refused=%v", warn, refused)
+	}
+	for _, src := range [][]string{{store.CreditSourceDunning}, {store.CreditSourceCreditLimit, store.CreditSourceDunning}} {
+		if _, refused, code, _ := decideCreate(on, holdWith(src...)); !refused || code != http.StatusConflict {
+			t.Fatalf("%v: refused=%v code=%d", src, refused, code)
+		}
+	}
+	off := &API{Cfg: config.Config{}, Finance: financeStub(t, 200, `{"allowed":true}`, &calls, nil)}
+	if _, refused, code, body := decideCreate(off, holdWith(store.CreditSourceCreditLimit)); !refused || code != http.StatusConflict || !strings.Contains(body, "ask Finance for a credit override") {
+		t.Fatalf("switch off: refused=%v code=%d body=%s", refused, code, body)
+	}
+	if calls != 0 {
+		t.Fatalf("Finance asked %d times at create", calls)
+	}
+}
+
+// Confirmation with the check off changes nothing (no hold lookup, no call).
+func TestConfirm_SwitchOffUnchanged(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPatch, "/v1/orders/SO-9/status", nil)
+	h := &API{Cfg: config.Config{FinanceCreditHoldEnabled: true}}
+	if h.refuseAtConfirm(c, models.Order{ID: "SO-9", OutletID: "o", AmountUGX: 5}) {
+		t.Fatal("confirmation refused with the check off")
 	}
 }
