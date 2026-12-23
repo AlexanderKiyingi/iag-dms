@@ -6,6 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
+
 	"github.com/iag/dms/backend/internal/config"
 	"github.com/iag/dms/backend/internal/events"
 	"github.com/iag/dms/backend/internal/financeclient"
@@ -19,6 +21,9 @@ type API struct {
 	Events  *events.Bus
 	Finance *financeclient.Client
 	Storage storage.Store
+	// Chains holds the approval chains when APPROVAL_CHAINS_FROM_DB is on;
+	// nil keeps the rules in code.
+	Chains *chainstore.Store
 }
 
 func (h *API) Health(c *gin.Context) {

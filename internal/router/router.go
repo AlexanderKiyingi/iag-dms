@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/iag/dms/backend/internal/auth"
 	"github.com/iag/dms/backend/internal/config"
 	"github.com/iag/dms/backend/internal/events"
@@ -25,6 +26,8 @@ type Options struct {
 	Events       *events.Bus
 	Finance      *financeclient.Client
 	Storage      storage.Store
+	// Chains is the approval chain store when APPROVAL_CHAINS_FROM_DB is on.
+	Chains *chainstore.Store
 }
 
 func New(opts Options) *gin.Engine {
@@ -36,7 +39,7 @@ func New(opts Options) *gin.Engine {
 	r.Use(securityHeaders())
 	r.Use(corsMiddleware(opts.Cfg.CORSOrigin))
 
-	api := &handlers.API{Repo: opts.Repo, Cfg: opts.Cfg, Events: opts.Events, Finance: opts.Finance, Storage: opts.Storage}
+	api := &handlers.API{Repo: opts.Repo, Cfg: opts.Cfg, Events: opts.Events, Finance: opts.Finance, Storage: opts.Storage, Chains: opts.Chains}
 
 	// Root service descriptor. The embedded static UI was removed — DMS is a
 	// headless API; the browser UI lives in the separate dmsiag repo and talks
@@ -67,6 +70,7 @@ func New(opts Options) *gin.Engine {
 	registerAuditRoutes(v1, api)
 	registerAdminRoutes(v1, api)
 	registerIntelligenceRoutes(v1, api)
+	api.MountApprovalChains(v1)
 
 	return r
 }
