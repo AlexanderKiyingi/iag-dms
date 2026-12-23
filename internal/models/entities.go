@@ -351,6 +351,10 @@ type OrderInput struct {
 	DistributorID string  `json:"distributorId"`
 	RepID         string  `json:"repId,omitempty"`
 	AmountUGX     float64 `json:"amountUgx"`
+	// CreditRef is optional: the reference Finance's credit override was given
+	// for. A new order has no number until it is saved, so an order over the
+	// customer's credit limit is retried with the reference Finance allowed.
+	CreditRef string `json:"creditRef,omitempty"`
 }
 
 type Beat struct {

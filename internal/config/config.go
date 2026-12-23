@@ -39,10 +39,15 @@ type Config struct {
 	// iag.finance consumer for customer credit holds and the refusal of new
 	// orders for a held customer. Off by default.
 	FinanceCreditHoldEnabled bool
-	FinanceTopic             string
-	FinanceConsumerGroupID   string
-	FinanceURL               string
-	FileStorageDir           string
+	// FinanceCreditCheckEnabled (FINANCE_CREDIT_CHECK_ENABLED) makes an order
+	// for a customer held only for being over its credit limit ask Finance's
+	// credit-check (needs FINANCE_URL), so a per-order override can let it
+	// through. Off by default: the order is then refused as before.
+	FinanceCreditCheckEnabled bool
+	FinanceTopic              string
+	FinanceConsumerGroupID    string
+	FinanceURL                string
+	FileStorageDir            string
 	// S3-compatible object storage. When these are set the attachment store
 	// uses the bucket; otherwise it falls back to FileStorageDir, which is a
 	// local directory and therefore ephemeral on Railway without a volume.
@@ -91,6 +96,7 @@ func Load() (Config, error) {
 		OperationsConsumerTopic:   envOr("OPERATIONS_CONSUMER_TOPIC", "iag.operations"),
 		OperationsConsumerGroupID: envOr("OPERATIONS_CONSUMER_GROUP_ID", "iag-dms.operations"),
 		FinanceCreditHoldEnabled:  strings.EqualFold(os.Getenv("FINANCE_CREDIT_HOLD_ENABLED"), "true"),
+		FinanceCreditCheckEnabled: strings.EqualFold(os.Getenv("FINANCE_CREDIT_CHECK_ENABLED"), "true"),
 		FinanceTopic:              envOr("FINANCE_TOPIC", "iag.finance"),
 		FinanceConsumerGroupID:    envOr("FINANCE_CONSUMER_GROUP_ID", "iag-dms.finance"),
 		FinanceURL:                strings.TrimRight(strings.TrimSpace(os.Getenv("FINANCE_URL")), "/"),

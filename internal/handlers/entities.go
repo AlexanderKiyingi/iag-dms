@@ -163,7 +163,9 @@ func (h *API) CreateOrder(c *gin.Context) {
 		badRequest(c, "outletId is required")
 		return
 	}
-	if h.refuseIfOnCreditHold(c, in.OutletID, in.DistributorID) {
+	if h.refuseIfOnCreditHold(c, in.OutletID, in.DistributorID, creditOrder{
+		Amount: in.AmountUGX, Currency: "UGX", Ref: in.CreditRef, RaisedBy: actorEmail(c),
+	}) {
 		return
 	}
 	o, err := h.Repo.CreateOrder(in)
