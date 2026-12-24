@@ -121,7 +121,7 @@ func TestReadsSucceedOnHealthyDatabase(t *testing.T) {
 	check("ListReportSchedules", err)
 	_, err = r.ListJourneyAssignments("", "")
 	check("ListJourneyAssignments", err)
-	_, err = r.ListAttachments("", "")
+	_, err = r.ListAttachments("", "", "")
 	check("ListAttachments", err)
 	_, err = r.Overview()
 	check("Overview", err)
