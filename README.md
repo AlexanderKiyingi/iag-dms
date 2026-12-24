@@ -74,3 +74,14 @@ const outlets = await dmsApi.outlets(accessToken, { limit: 20 });
 Use [`config/.env.production.example`](config/.env.production.example): explicit `ALLOWED_ORIGINS` (no `*`), `AUTO_MIGRATE=false`, `SEED_ON_EMPTY=false`, and `SERVICE_CLIENT_SECRET` from your secret store. The image applies pending migrations on every boot before the API starts (`scripts/docker-entrypoint.sh` runs `cmd/migrate`, as MES does), so a deploy carrying a migration needs no manual step. A Railway custom start command must stay empty (or call the entrypoint), or the migrate step is skipped. Traces export via `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 Registry: [`subrepos.json`](../../../subrepos.json) · Dev port: **4010** (gateway: `/api/v1/dms`)
+
+## Finance credit holds
+
+`FINANCE_CREDIT_HOLD_ENABLED=true` blocks new orders for a customer Finance holds (iag.finance events). A dunning hold always blocks and only Finance releasing it lifts it.
+
+A customer held **only for being over its credit limit** can still place an order Finance has allowed: a customer-level hold cannot see a per-order override, so with `FINANCE_CREDIT_CHECK_ENABLED=true` (default off) and `FINANCE_URL` set, the check moves to submitting the order:
+
+- `POST /v1/orders`: a credit-limit-only hold saves the draft and the 201 carries a `creditWarning` ("...Finance's credit check will run when it is submitted"). A dunning hold (alone or with the limit) still refuses with 409.
+- `PATCH /v1/orders/:id/status` moving a draft out of draft: Finance is asked (`POST /v1/ar/customers/{code}/credit-check`, service token, `source: "dms"`, `orderRef` = the order's own `SO-` number, `amountUgx` in UGX, the user's email as `raisedBy`). Allowed (an override for that `SO-` number covers it, or exposure has fallen): the move goes ahead. Refused: 409 with the "over its credit limit; ask Finance for a credit override" message. Unreachable or an error: 503 "The credit check ... couldn't be done just now ... try again" (fail closed, credit-limit holds only). A dunning hold blocks here too.
+
+With the check off, or no `FINANCE_URL`, orders are refused at create as before and submitting is not checked. A local database error reading the hold still lets the order through (fail open).
