@@ -240,6 +240,7 @@ func registerAdminRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 		admin.GET("/audit-logs", auth.RequirePerm("dms.admin.read"), api.AdminAuditLogs)
 		admin.GET("/monitoring/summary", auth.RequirePerm("dms.admin.read"), api.AdminMonitoringSummary)
 		admin.GET("/monitoring/activity", auth.RequirePerm("dms.admin.read"), api.AdminMonitoringActivity)
+		admin.GET("/settings", auth.RequirePerm("dms.admin.read"), gin.WrapF(handlers.SettingsRegistry(api.Cfg).Handler()))
 	}
 }
 
