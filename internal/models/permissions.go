@@ -5,6 +5,11 @@ type PermissionDescriptor struct {
 	Description string
 }
 
+// PermAttachments lets staff in any app use the shared file store: upload, list
+// and download the files of the app they are using. dms.view_overview (the
+// Distribution tower) still sees every app's files.
+const PermAttachments = "dms.attachments"
+
 func PermissionDescriptors() []PermissionDescriptor {
 	return []PermissionDescriptor{
 		{Name: "dms.view_overview", Description: "View distribution tower"},
@@ -29,6 +34,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "dms.audit.create", Description: "Append audit entries"},
 		{Name: "dms.admin.read", Description: "View admin monitoring"},
 		{Name: "dms.admin.update", Description: "Admin operational actions"},
+		{Name: PermAttachments, Description: "Upload and read file attachments in the app being used (every IAG app stores its files here)"},
 	}
 }
 
@@ -40,7 +46,7 @@ func PermissionCatalogData() map[string]any {
 		"dms.view_secondary", "dms.manage_secondary", "dms.manage_schemes", "dms.override_credit",
 		"dms.manage_promotions", "dms.manage_dispatch", "dms.manage_pricing", "dms.run_reports",
 		"dms.insights.read", "dms.audit.read", "dms.audit.create",
-		"dms.admin.read", "dms.admin.update",
+		"dms.admin.read", "dms.admin.update", PermAttachments,
 	}
 	roleLabels := make(map[string]string, len(Roles))
 	for id, spec := range Roles {
