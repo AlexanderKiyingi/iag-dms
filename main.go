@@ -16,7 +16,9 @@ import (
 	platformserviceauth "github.com/alvor-technologies/iag-platform-go/serviceauth"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	dmsdb "github.com/iag/dms/backend/db"
+	"github.com/iag/dms/backend/internal/approvals"
 	"github.com/iag/dms/backend/internal/config"
 	"github.com/iag/dms/backend/internal/consumer"
 	"github.com/iag/dms/backend/internal/db"
@@ -202,6 +204,22 @@ func main() {
 		}
 	}
 
+	var approvalChains *chainstore.Store
+	if cfg.ApprovalChainsFromDB {
+		if pool == nil {
+			slog.Warn("approval chains: APPROVAL_CHAINS_FROM_DB needs a database; the in-memory store keeps the rules in code")
+		} else {
+			// A store that cannot start would leave approvals on a rule nobody
+			// is editing any more; refuse to start instead.
+			approvalChains, err = approvals.NewStore(context.Background(), pool)
+			if err != nil {
+				slog.Error("approval chains", "err", err)
+				os.Exit(1)
+			}
+			slog.Info("approval chains: stored chains on (APPROVAL_CHAINS_FROM_DB)")
+		}
+	}
+
 	engine := router.New(router.Options{
 		Cfg:          cfg,
 		Repo:         repo,
@@ -209,6 +227,7 @@ func main() {
 		Events:       eventBus,
 		Finance:      financeClient,
 		Storage:      fileStore,
+		Chains:       approvalChains,
 	})
 
 	srv := &http.Server{

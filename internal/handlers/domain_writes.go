@@ -130,6 +130,9 @@ func (h *API) PatchPricing(c *gin.Context) {
 }
 
 func (h *API) ApprovePricing(c *gin.Context) {
+	if h.pricingApprovalDenied(c) {
+		return
+	}
 	p, err := h.Repo.ApprovePricing(c.Param("id"), auth.ActorName(c))
 	if err != nil {
 		writeStoreErr(c, err, "approve failed")

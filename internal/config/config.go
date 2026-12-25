@@ -11,21 +11,25 @@ import (
 )
 
 type Config struct {
-	ServiceName               string
-	Addr                      string
-	Environment               string
-	DatabaseURL               string
-	UseMemoryStore            bool
-	JWTIssuer                 string
-	JWKSURL                   string
-	Audience                  string // aud claim the service requires on inbound tokens
-	GatewayAPIPrefix          string
-	ServiceClientID           string
-	ServiceClientSecret       string
-	AuthTokenURL              string
-	CORSOrigin                string
-	PublicAPIURL              string
-	AutoMigrate               bool
+	ServiceName         string
+	Addr                string
+	Environment         string
+	DatabaseURL         string
+	UseMemoryStore      bool
+	JWTIssuer           string
+	JWKSURL             string
+	Audience            string // aud claim the service requires on inbound tokens
+	GatewayAPIPrefix    string
+	ServiceClientID     string
+	ServiceClientSecret string
+	AuthTokenURL        string
+	CORSOrigin          string
+	PublicAPIURL        string
+	AutoMigrate         bool
+	// ApprovalChainsFromDB serves the pricing approval chain from platform-go
+	// chainstore, editable and versioned, in place of the rule in code.
+	// APPROVAL_CHAINS_FROM_DB, off by default.
+	ApprovalChainsFromDB      bool
 	SeedOnEmpty               bool
 	EventBusEnabled           bool
 	KafkaBrokers              []string
@@ -86,6 +90,7 @@ func Load() (Config, error) {
 		CORSOrigin:                corsenv.Allowlist(corsenv.DefaultDevOrigins),
 		PublicAPIURL:              strings.TrimRight(strings.TrimSpace(envOr("PUBLIC_API_URL", "http://localhost:8080")), "/"),
 		AutoMigrate:               envOr("AUTO_MIGRATE", "true") != "false",
+		ApprovalChainsFromDB:      strings.EqualFold(os.Getenv("APPROVAL_CHAINS_FROM_DB"), "true"),
 		SeedOnEmpty:               envOr("SEED_ON_EMPTY", "true") != "false",
 		EventBusEnabled:           strings.EqualFold(os.Getenv("EVENT_BUS_ENABLED"), "true"),
 		KafkaBrokers:              parseBrokers(os.Getenv("KAFKA_BROKERS")),

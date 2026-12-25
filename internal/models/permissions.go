@@ -28,6 +28,7 @@ func PermissionDescriptors() []PermissionDescriptor {
 		{Name: "dms.manage_promotions", Description: "Create trade promotions"},
 		{Name: "dms.manage_dispatch", Description: "Create dispatch trips"},
 		{Name: "dms.manage_pricing", Description: "Create, edit and approve pricing templates"},
+		{Name: "dms.manage_approval_chains", Description: "Edit who approves pricing templates"},
 		{Name: "dms.run_reports", Description: "Run and export reports"},
 		{Name: "dms.insights.read", Description: "View distribution signals and analytics"},
 		{Name: "dms.audit.read", Description: "View audit log"},
