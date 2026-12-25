@@ -15,6 +15,7 @@ import (
 	"github.com/iag/dms/backend/internal/financeclient"
 	"github.com/iag/dms/backend/internal/handlers"
 	"github.com/iag/dms/backend/internal/middleware"
+	"github.com/iag/dms/backend/internal/models"
 	"github.com/iag/dms/backend/internal/storage"
 	"github.com/iag/dms/backend/internal/store"
 )
@@ -98,6 +99,9 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.PATCH("/distributors/:id", auth.RequirePerm("dms.admin.update"), api.PatchDistributor)
 	// Finance's customers (decision C1), for linking a distributor or a
 	// directly invoiced outlet.
+	v1.GET("/credit-holds", auth.RequirePerm("dms.view_orders"), api.ListCreditHolds)
+	v1.GET("/credit-holds/:code", auth.RequirePerm("dms.view_orders"), api.GetCreditHold)
+	v1.GET("/outlets/:id/credit-hold", auth.RequirePerm("dms.view_orders"), api.GetOutletCreditHold)
 	v1.GET("/finance/customers", auth.RequirePerm("dms.view_overview"), api.ListFinanceCustomers)
 
 	v1.GET("/outlets/stats", auth.RequirePerm("dms.view_outlets"), api.OutletStats)
@@ -218,9 +222,13 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.DELETE("/reports/schedule/:id", auth.RequirePerm("dms.run_reports"), api.DeleteReportSchedule)
 	v1.POST("/exports/:page", auth.RequirePerm("dms.run_reports"), api.ExportPage)
 
-	v1.POST("/attachments", auth.RequirePerm("dms.view_overview"), api.UploadAttachment)
-	v1.GET("/attachments", auth.RequirePerm("dms.view_overview"), api.ListAttachments)
-	v1.GET("/attachments/:id/download", auth.RequirePerm("dms.view_overview"), api.DownloadAttachment)
+	// The shared file store behind every IAG app's uploads. dms.attachments
+	// holds a caller to their own app's files (X-IAG-App); dms.view_overview
+	// sees them all. See handlers/attachments.go.
+	attach := auth.RequireAnyPerm("dms.view_overview", models.PermAttachments)
+	v1.POST("/attachments", attach, api.UploadAttachment)
+	v1.GET("/attachments", attach, api.ListAttachments)
+	v1.GET("/attachments/:id/download", attach, api.DownloadAttachment)
 
 	v1.GET("/kpi/board", auth.RequirePerm("dms.insights.read"), api.KPIBoard)
 	v1.GET("/analytics/summary", auth.RequirePerm("dms.insights.read"), api.Analytics)
@@ -241,6 +249,7 @@ func registerAdminRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 		admin.GET("/audit-logs", auth.RequirePerm("dms.admin.read"), api.AdminAuditLogs)
 		admin.GET("/monitoring/summary", auth.RequirePerm("dms.admin.read"), api.AdminMonitoringSummary)
 		admin.GET("/monitoring/activity", auth.RequirePerm("dms.admin.read"), api.AdminMonitoringActivity)
+		admin.GET("/settings", auth.RequirePerm("dms.admin.read"), gin.WrapF(handlers.SettingsRegistry(api.Cfg).Handler()))
 	}
 }
 

@@ -25,6 +25,43 @@ func apierrStatus(c *gin.Context, status int, msg string) {
 
 const maxUploadBytes = 25 << 20 // 25 MiB
 
+// callerApp is the frontend making the request, from the X-IAG-App header every
+// IAG app sends ("iag-fleet"), normalised to lower case. Anything that is not a
+// short app slug reads as no app.
+func callerApp(c *gin.Context) string {
+	app := strings.ToLower(strings.TrimSpace(c.GetHeader("X-IAG-App")))
+	if app == "" || len(app) > 64 {
+		return ""
+	}
+	for _, r := range app {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return ""
+		}
+	}
+	return app
+}
+
+// seesEveryApp reports whether the caller has Distribution's full view of the
+// file store. Everyone else (dms.attachments) is held to their own app's files.
+func seesEveryApp(c *gin.Context) bool {
+	return auth.HasPerm(c, "dms.view_overview")
+}
+
+// appScope is the app filter for a list or a download: "" (every app) for the
+// full view, otherwise the caller's app. ok is false, with the 400 written, when
+// a scoped caller names no app.
+func appScope(c *gin.Context) (app string, ok bool) {
+	if seesEveryApp(c) {
+		return strings.ToLower(strings.TrimSpace(c.Query("app"))), true
+	}
+	app = callerApp(c)
+	if app == "" {
+		badRequest(c, "send the X-IAG-App header naming the app these files belong to")
+		return "", false
+	}
+	return app, true
+}
+
 // attachmentURL builds the gateway-reachable download URL for an attachment id.
 func (h *API) attachmentURL(id string) string {
 	return h.Cfg.PublicAPIURL + h.Cfg.GatewayAPIPrefix + "/v1/attachments/" + id + "/download"
@@ -34,6 +71,11 @@ func (h *API) attachmentURL(id string) string {
 // storage and persists an attachment row. Shared by the generic upload route
 // and the execution-photo route.
 func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Attachment, bool) {
+	app := callerApp(c)
+	if app == "" && !seesEveryApp(c) {
+		badRequest(c, "send the X-IAG-App header naming the app this file belongs to")
+		return models.Attachment{}, false
+	}
 	if h.Storage == nil {
 		apierrService(c, "attachment storage is not configured")
 		return models.Attachment{}, false
@@ -68,6 +110,7 @@ func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Att
 	a, err := h.Repo.CreateAttachment(models.Attachment{
 		OwnerType:   ownerType,
 		OwnerID:     ownerID,
+		App:         app,
 		Filename:    filename,
 		ContentType: contentType,
 		Size:        size,
@@ -98,7 +141,11 @@ func (h *API) UploadAttachment(c *gin.Context) {
 }
 
 func (h *API) ListAttachments(c *gin.Context) {
-	items, err := h.Repo.ListAttachments(c.Query("ownerType"), c.Query("ownerId"))
+	app, ok := appScope(c)
+	if !ok {
+		return
+	}
+	items, err := h.Repo.ListAttachments(app, c.Query("ownerType"), c.Query("ownerId"))
 	if err != nil {
 		writeStoreErr(c, err, loadFailed)
 		return
@@ -111,7 +158,7 @@ func (h *API) ListAttachments(c *gin.Context) {
 
 // ListExecutionPhotos returns attachments linked to a retail-execution task.
 func (h *API) ListExecutionPhotos(c *gin.Context) {
-	items, err := h.Repo.ListAttachments("execution", c.Param("id"))
+	items, err := h.Repo.ListAttachments("", "execution", c.Param("id"))
 	if err != nil {
 		writeStoreErr(c, err, loadFailed)
 		return
@@ -123,9 +170,19 @@ func (h *API) ListExecutionPhotos(c *gin.Context) {
 }
 
 func (h *API) DownloadAttachment(c *gin.Context) {
+	app, ok := appScope(c)
+	if !ok {
+		return
+	}
 	a, err := h.Repo.GetAttachment(c.Param("id"))
 	if err != nil {
 		writeStoreErr(c, err, loadFailed)
+		return
+	}
+	// Another app's file answers as if it did not exist, so ids cannot be
+	// probed across apps.
+	if app != "" && a.App != app {
+		notFound(c)
 		return
 	}
 	if h.Storage == nil {

@@ -721,9 +721,12 @@ type ExecutionTask struct {
 // Attachment is a stored binary object's metadata; the bytes live in the
 // configured storage.Store under StorageKey.
 type Attachment struct {
-	ID          string    `json:"id"`
-	OwnerType   string    `json:"ownerType,omitempty"`
-	OwnerID     string    `json:"ownerId,omitempty"`
+	ID        string `json:"id"`
+	OwnerType string `json:"ownerType,omitempty"`
+	OwnerID   string `json:"ownerId,omitempty"`
+	// App is the frontend the file was uploaded from (its X-IAG-App header).
+	// Callers without the full Distribution view see only their own app's files.
+	App         string    `json:"app,omitempty"`
 	Filename    string    `json:"filename"`
 	ContentType string    `json:"contentType"`
 	Size        int64     `json:"size"`

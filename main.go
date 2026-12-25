@@ -159,6 +159,20 @@ func main() {
 		defer ops.Close()
 	}
 
+	if cfg.FinanceCreditHoldEnabled && len(cfg.KafkaBrokers) > 0 && pool != nil {
+		fin := consumer.NewFinance(consumer.FinanceConfig{
+			Brokers: cfg.KafkaBrokers,
+			GroupID: cfg.FinanceConsumerGroupID,
+			Topic:   cfg.FinanceTopic,
+		}, repo)
+		go func() {
+			if err := fin.Run(ctx); err != nil {
+				slog.Warn("finance consumer stopped", "err", err)
+			}
+		}()
+		defer fin.Close()
+	}
+
 	financeClient := financeclient.New(financeclient.Config{
 		BaseURL:         cfg.FinanceURL,
 		TokenURL:        cfg.AuthTokenURL,
