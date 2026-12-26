@@ -820,8 +820,8 @@ func (r *Repository) ListOutletReturns(f DocFilter) ([]models.OutletReturn, int,
 }
 
 // invoicedQuantity is how many units of itemID the invoice delivered, free
-// scheme units included. An item the invoice does not name by the same code
-// gets the whole invoice's units, so the total still caps it.
+// scheme units included. matched is false, with the whole invoice's units,
+// when itemID is empty or not named on the invoice.
 func invoicedQuantity(inv models.SecondaryInvoice, itemID string) (qty float64, matched bool) {
 	want := lower(itemID)
 	if len(inv.Lines) == 0 {
@@ -842,7 +842,29 @@ func invoicedQuantity(inv models.SecondaryInvoice, itemID string) (qty float64, 
 	return round2(total), false
 }
 
-// checkReturnLimit refuses a return that, with the invoice's other returns,
+// invoicedItems lists the products an invoice names, each once.
+func invoicedItems(inv models.SecondaryInvoice) []string {
+	names := []string{inv.ItemID}
+	if len(inv.Lines) > 0 {
+		names = names[:0]
+		for _, line := range inv.Lines {
+			names = append(names, line.ItemID)
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name != "" && !seen[lower(name)] {
+			seen[lower(name)] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// checkReturnLimit refuses a return of a product the invoice does not name,
+// and one that, with the invoice's other returns,
 // takes back more units than the invoice sold or credits more than its value.
 // Cancelled returns do not count, and cancelling one is always allowed.
 // selfID is the return being edited, "" for a new one.
@@ -857,7 +879,11 @@ func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletRetu
 	sold, matched := invoicedQuantity(inv, in.ItemID)
 	allUnits, _ := invoicedQuantity(inv, "")
 	var itemReturned, allReturned, credited float64
+	var storedItem string
 	for _, o := range others {
+		if selfID != "" && o.ID == selfID {
+			storedItem = o.ItemID
+		}
 		if o.ID == selfID || o.InvoiceID != inv.ID || lower(o.Status) == "cancelled" {
 			continue
 		}
@@ -866,6 +892,11 @@ func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletRetu
 		if lower(o.ItemID) == lower(in.ItemID) {
 			itemReturned += o.Quantity
 		}
+	}
+	// A return stored before this rule keeps its product, so it can still be
+	// credited; naming a different one is checked.
+	if named := invoicedItems(inv); !matched && lower(in.ItemID) != "" && len(named) > 0 && lower(in.ItemID) != lower(storedItem) {
+		return conflictf("%s is not on invoice %s, which has %s", strings.TrimSpace(in.ItemID), inv.ID, strings.Join(named, ", "))
 	}
 	left := round2(allUnits - allReturned)
 	if matched {
