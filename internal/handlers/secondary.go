@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/alvor-technologies/iag-platform-go/apierr"
 	"github.com/iag/dms/backend/internal/auth"
 	"github.com/iag/dms/backend/internal/models"
 	"github.com/iag/dms/backend/internal/store"
@@ -34,6 +35,8 @@ func secondaryErr(c *gin.Context, err error, failMsg string) {
 		badRequest(c, err.Error())
 	case errors.Is(err, store.ErrConflict):
 		conflict(c, err.Error())
+	case errors.Is(err, store.ErrTaxUnavailable):
+		apierr.JSONStatus(c, http.StatusServiceUnavailable, store.ErrTaxUnavailable.Error())
 	default:
 		writeStoreErr(c, err, failMsg)
 	}
@@ -127,7 +130,7 @@ func (h *API) ListSecondaryInvoices(c *gin.Context) {
 		writeStoreErr(c, err, loadFailed)
 		return
 	}
-	paginated(c, items, total)
+	paginated(c, h.withFinance(c, items), total)
 }
 
 func (h *API) GetSecondaryInvoice(c *gin.Context) {
@@ -136,7 +139,7 @@ func (h *API) GetSecondaryInvoice(c *gin.Context) {
 		writeStoreErr(c, err, loadFailed)
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	c.JSON(http.StatusOK, h.withFinance(c, []models.SecondaryInvoice{item})[0])
 }
 
 func (h *API) invoiceInput(c *gin.Context) (store.SecondaryInvoiceInput, bool) {
@@ -161,8 +164,9 @@ func (h *API) CreateSecondaryInvoice(c *gin.Context) {
 		secondaryErr(c, err, "create failed")
 		return
 	}
-	// The Finance writer books AR/revenue from this event — this service
-	// never posts a journal itself.
+	// Finance books the sale from distribution.sale.changed, which only goes
+	// for IAG's own sales; this one is for whoever follows Distribution.
+	h.syncFinanceSale(c, inv.ID)
 	h.publish(c, "distribution.invoice.posted", gin.H{
 		"id": inv.ID, "outletId": inv.OutletID, "amountUgx": inv.AmountUGX, "taxUgx": inv.TaxUGX,
 		"status": inv.Status, "saleKind": inv.SaleKind,
@@ -184,6 +188,7 @@ func (h *API) UpdateSecondaryInvoice(c *gin.Context) {
 		secondaryErr(c, err, "update failed")
 		return
 	}
+	h.syncFinanceSale(c, inv.ID)
 	h.publish(c, "distribution.invoice.updated", gin.H{"id": inv.ID, "outletId": inv.OutletID, "status": inv.Status, "outstandingUgx": inv.OutstandingUGX})
 	h.recordAudit(c, "UpdateSecondaryInvoice", store.AuditDetail("secondary-invoice", inv.ID, "updated → "+inv.Status))
 	c.JSON(http.StatusOK, inv)
@@ -214,6 +219,7 @@ func (h *API) CreateCollection(c *gin.Context) {
 		secondaryErr(c, err, "create failed")
 		return
 	}
+	h.syncFinanceSale(c, col.InvoiceID)
 	h.publish(c, "distribution.payment.collected", gin.H{
 		"id": col.ID, "invoiceId": col.InvoiceID, "outletId": col.OutletID, "amountUgx": col.AmountUGX, "method": col.Method,
 	})
@@ -226,11 +232,13 @@ func (h *API) UpdateCollection(c *gin.Context) {
 	if !ok {
 		return
 	}
+	was := h.collectionInvoice(c.Param("id"))
 	col, err := h.Repo.UpdateCollection(c.Param("id"), in)
 	if err != nil {
 		secondaryErr(c, err, "update failed")
 		return
 	}
+	h.syncFinanceSale(c, col.InvoiceID, was)
 	h.recordAudit(c, "UpdateCollection", store.AuditDetail("collection", col.ID, "updated → "+col.Status))
 	c.JSON(http.StatusOK, col)
 }
@@ -261,6 +269,7 @@ func (h *API) CreateOutletReturn(c *gin.Context) {
 		return
 	}
 	// Warehouse books the receipt or write-off from this event.
+	h.syncFinanceSale(c, ret.InvoiceID)
 	h.publish(c, "distribution.return.received", gin.H{
 		"id": ret.ID, "outletId": ret.OutletID, "itemId": ret.ItemID, "quantity": ret.Quantity,
 		"reason": ret.Reason, "disposition": ret.InventoryDisposition,
@@ -274,11 +283,13 @@ func (h *API) UpdateOutletReturn(c *gin.Context) {
 	if !ok {
 		return
 	}
+	was := h.returnInvoice(c.Param("id"))
 	ret, err := h.Repo.UpdateOutletReturn(c.Param("id"), in)
 	if err != nil {
 		secondaryErr(c, err, "update failed")
 		return
 	}
+	h.syncFinanceSale(c, ret.InvoiceID, was)
 	h.recordAudit(c, "UpdateOutletReturn", store.AuditDetail("outlet-return", ret.ID, "updated → "+ret.Status))
 	c.JSON(http.StatusOK, ret)
 }
@@ -472,4 +483,22 @@ func (h *API) deleteSecondary(c *gin.Context, entity string, del func(string) er
 	h.publish(c, "distribution."+entity+".deleted", gin.H{"id": id})
 	h.recordAudit(c, "Delete "+entity, store.AuditDetail(entity, id, "deleted"))
 	c.Status(http.StatusNoContent)
+}
+
+// collectionInvoice and returnInvoice are the invoice a payment or return
+// pointed at before an edit: moving it changes both invoices.
+func (h *API) collectionInvoice(id string) string {
+	col, err := h.Repo.GetCollection(id)
+	if err != nil {
+		return ""
+	}
+	return col.InvoiceID
+}
+
+func (h *API) returnInvoice(id string) string {
+	ret, err := h.Repo.GetOutletReturn(id)
+	if err != nil {
+		return ""
+	}
+	return ret.InvoiceID
 }

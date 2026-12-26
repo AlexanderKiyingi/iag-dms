@@ -518,6 +518,9 @@ func (r *Repository) validateInvoice(ctx context.Context, in *SecondaryInvoiceIn
 	if err := normaliseSecondaryInvoice(&in.SecondaryInvoice); err != nil {
 		return err
 	}
+	if err := r.applySalesTax(ctx, &in.SecondaryInvoice, existing); err != nil {
+		return err
+	}
 	// Default the selling rep from the beat when the form left it blank.
 	if strings.TrimSpace(in.RepID) == "" && strings.TrimSpace(in.BeatID) != "" {
 		beat, err := r.GetBeat(in.BeatID)
@@ -897,7 +900,9 @@ func invoicedValue(inv models.SecondaryInvoice, itemID string) (amount, units fl
 		}
 		matched = true
 		units += line.Quantity
-		if line.AmountUGX > 0 {
+		if line.TotalUGX > 0 {
+			amount += line.TotalUGX // tax included: what the shop was charged
+		} else if line.AmountUGX > 0 {
 			amount += line.AmountUGX
 		} else {
 			amount += line.Quantity * line.UnitPriceUGX

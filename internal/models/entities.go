@@ -75,6 +75,8 @@ type Distributor struct {
 	// FinanceCustomerCode is the Finance customer this distributor is invoiced
 	// as (decision C1: Finance owns IAG's customers). '' = not linked yet.
 	FinanceCustomerCode string `json:"financeCustomerCode"`
+	// SalesOwner: "own", "independent", or "" to follow the default setting.
+	SalesOwner string `json:"salesOwner"`
 }
 
 // DistributorInput creates a distributor — the root every outlet is filed
@@ -88,6 +90,7 @@ type DistributorInput struct {
 	Status  string `json:"status"`
 	// FinanceCustomerCode links the distributor to its Finance customer.
 	FinanceCustomerCode string `json:"financeCustomerCode"`
+	SalesOwner          string `json:"salesOwner"`
 }
 
 // DistributorPatch edits a distributor; nil leaves a field as it is.
@@ -98,16 +101,20 @@ type DistributorPatch struct {
 	Manager             *string `json:"manager,omitempty"`
 	Status              *string `json:"status,omitempty"`
 	FinanceCustomerCode *string `json:"financeCustomerCode,omitempty"`
+	SalesOwner          *string `json:"salesOwner,omitempty"`
 }
 
 // IsEmpty reports whether the patch carries nothing to apply.
 func (p DistributorPatch) IsEmpty() bool {
 	return p.Name == nil && p.Tier == nil && p.Region == nil && p.Manager == nil &&
-		p.Status == nil && p.FinanceCustomerCode == nil
+		p.Status == nil && p.FinanceCustomerCode == nil && p.SalesOwner == nil
 }
 
 // Apply folds the patch into a distributor.
 func (p DistributorPatch) Apply(d *Distributor) {
+	if p.SalesOwner != nil {
+		d.SalesOwner = *p.SalesOwner
+	}
 	if p.Name != nil {
 		d.Name = *p.Name
 	}

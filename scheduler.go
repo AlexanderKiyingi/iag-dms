@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iag/dms/backend/internal/events"
+	"github.com/iag/dms/backend/internal/handlers"
 	"github.com/iag/dms/backend/internal/models"
 	"github.com/iag/dms/backend/internal/store"
 )
@@ -71,6 +72,31 @@ func runReportScheduler(ctx context.Context, repo *store.Repository, bus *events
 					}, run.JobID)
 				}
 				slog.InfoContext(ctx, "scheduled report delivered", "schedule", s.ID, "recipient", s.Recipient, "channel", channel)
+			}
+		}
+	}
+}
+
+// runFinanceSalesSweep sends Finance any sale it has not been told about: one
+// whose message could not be stored when it changed, or that was waiting for a
+// setting. Sales already sent as they stand are skipped, and it does nothing
+// while sending is off in Sales settings.
+func runFinanceSalesSweep(ctx context.Context, repo *store.Repository, bus *events.Bus) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sent, err := repo.SyncFinanceSales(ctx, func(ctx context.Context, sale models.FinanceSaleState) error {
+				return bus.PublishStored(ctx, handlers.FinanceSaleChanged, sale.ID, sale)
+			})
+			if err != nil {
+				slog.ErrorContext(ctx, "finance sales sweep", "err", err)
+			}
+			if sent > 0 {
+				slog.InfoContext(ctx, "finance sales sweep: sales queued", "count", sent)
 			}
 		}
 	}

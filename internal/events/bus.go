@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -86,6 +87,22 @@ type Envelope struct {
 	Source      string          `json:"source"`
 	Type        string          `json:"type"`
 	Data        json.RawMessage `json:"data"`
+}
+
+// ErrNoOutbox: there is nowhere to keep a message until it is delivered.
+var ErrNoOutbox = errors.New("events are switched off, so the message was not stored")
+
+// PublishStored puts an event in the outbox and says so if it could not. For a
+// message that must arrive (money), where Publish's best effort is not enough.
+func (b *Bus) PublishStored(ctx context.Context, eventType, key string, data any) error {
+	if !b.Enabled() || b.store == nil {
+		return ErrNoOutbox
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return b.store.Enqueue(ctx, eventType, key, Envelope{SpecVersion: SpecVersion, ID: uuid.NewString(), Source: Source, Type: eventType, Data: body})
 }
 
 func (b *Bus) Publish(ctx context.Context, eventType string, data any) error {

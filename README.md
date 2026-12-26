@@ -85,3 +85,13 @@ A customer held **only for being over its credit limit** can still place an orde
 - `PATCH /v1/orders/:id/status` moving a draft out of draft: Finance is asked (`POST /v1/ar/customers/{code}/credit-check`, service token, `source: "dms"`, `orderRef` = the order's own `SO-` number, `amountUgx` in UGX, the user's email as `raisedBy`). Allowed (an override for that `SO-` number covers it, or exposure has fallen): the move goes ahead. Refused: 409 with the "over its credit limit; ask Finance for a credit override" message. Unreachable or an error: 503 "The credit check ... couldn't be done just now ... try again" (fail closed, credit-limit holds only). A dunning hold blocks here too.
 
 With the check off, or no `FINANCE_URL`, orders are refused at create as before and submitting is not checked. A local database error reading the hold still lets the order through (fail open).
+
+## Tax and sales to Finance
+
+Nothing about tax or accounting is fixed in the code. An admin chooses it on the app's **Sales settings** page (`GET`/`PUT /v1/sales-settings`), and everything starts off:
+
+- **Tax** (`taxFromFinance`): each line takes the product's tax code and rate from Finance, or `defaultTaxCode` for a product without one. `pricesIncludeTax` says whether the price already holds the tax. Tax sent by a caller is ignored. If Finance can't be reached a new invoice is refused with 503 rather than issued untaxed. An issued invoice keeps the tax it was issued with. `POST /v1/secondary-invoices/tax-preview` works it out without saving.
+- **Sales to Finance** (`sendToFinance`, from `financeFrom`): only IAG's own sales go. An outlet with a `financeCustomerCode` is IAG's own customer; otherwise its distributor's `salesOwner` decides (`own`, `independent`, or empty for `defaultSalesOwner`). A sale that can't go yet is listed as waiting, with the reason.
+- `paymentAccounts` maps each payment method to a Finance bank or cash account.
+
+Each change to a sale sends `distribution.sale.changed` with the **whole sale as it stands** (invoice, payments, credited returns, void) and a growing `revision`; Finance books the difference. A sweep every 5 minutes sends anything missed. Needs `FINANCE_URL`, `SERVICE_CLIENT_SECRET` and `EVENT_BUS_ENABLED=true`, and a Finance version that serves `/v1/ar/distribution-sales`.
