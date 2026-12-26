@@ -104,6 +104,7 @@ func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Att
 	key := "att/" + uuid.NewString() + "/" + sanitizeName(filename)
 	size, err := h.Storage.Put(key, contentType, src)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "dms: attachment not stored", "key", key, "bytes", fh.Size, "err", err)
 		apierrService(c, "storage write failed")
 		return models.Attachment{}, false
 	}

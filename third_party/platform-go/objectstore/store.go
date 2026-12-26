@@ -76,10 +76,7 @@ func (s *S3Store) Put(key, contentType string, r io.Reader) (int64, error) {
 	// is handed to it directly - wrapping in a counter hides it, Go falls back
 	// to chunked transfer encoding, and an S3-compatible endpoint that requires
 	// a length rejects the upload with "411 Length Required".
-	size := int64(-1)
-	if lr, ok := r.(interface{ Len() int }); ok {
-		size = int64(lr.Len())
-	}
+	size := remaining(r)
 
 	// Counted as it streams, so the result is what the bucket received rather
 	// than what the caller claimed.
@@ -90,6 +87,10 @@ func (s *S3Store) Put(key, contentType string, r io.Reader) (int64, error) {
 	}
 	if size >= 0 {
 		req.ContentLength = size
+	}
+	if size == 0 {
+		// Go reads a zero length beside a body as "unknown".
+		req.Body = http.NoBody
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -223,6 +224,27 @@ func (d *DiskStore) Delete(key string) error {
 		return err
 	}
 	return nil
+}
+
+// remaining is how many bytes r still has to give, or -1 when it cannot say.
+// An uploaded file (multipart.File) has no Len, only Seek.
+func remaining(r io.Reader) int64 {
+	if lr, ok := r.(interface{ Len() int }); ok {
+		return int64(lr.Len())
+	}
+	sk, ok := r.(io.Seeker)
+	if !ok {
+		return -1
+	}
+	at, err := sk.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return -1
+	}
+	end, err := sk.Seek(0, io.SeekEnd)
+	if _, back := sk.Seek(at, io.SeekStart); err != nil || back != nil {
+		return -1
+	}
+	return end - at
 }
 
 type countingReader struct {
