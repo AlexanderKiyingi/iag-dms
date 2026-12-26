@@ -40,7 +40,7 @@ func pageOf[T any](all []T, err error, opts ListOpts) ([]T, int, error) {
 func (r *Repository) pgListDistributors(ctx context.Context, opts ListOpts) ([]models.Distributor, int, error) {
 	opts = defaultLimit(opts)
 	q := `SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at,
-		       finance_customer_code
+		       finance_customer_code, sales_owner
 		FROM dms_distributors WHERE ($1 = '' OR status = $1)
 		AND ($2 = '' OR id ILIKE '%'||$2||'%' OR name ILIKE '%'||$2||'%' OR region ILIKE '%'||$2||'%')
 		ORDER BY revenue_ugx DESC`
@@ -48,7 +48,7 @@ func (r *Repository) pgListDistributors(ctx context.Context, opts ListOpts) ([]m
 		var d models.Distributor
 		var onboarded *time.Time
 		err := row.Scan(&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded,
-			&d.FinanceCustomerCode)
+			&d.FinanceCustomerCode, &d.SalesOwner)
 		if onboarded != nil {
 			d.OnboardedAt = *onboarded
 		}
@@ -63,10 +63,10 @@ func (r *Repository) pgCreateDistributor(ctx context.Context, in models.Distribu
 		return models.Distributor{}, err
 	}
 	d := models.Distributor{ID: id, Name: in.Name, Tier: in.Tier, Region: in.Region, Manager: in.Manager, Status: in.Status, OnboardedAt: now(),
-		FinanceCustomerCode: in.FinanceCustomerCode}
+		FinanceCustomerCode: in.FinanceCustomerCode, SalesOwner: in.SalesOwner}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO dms_distributors (id, name, tier, region, manager, status, onboarded_at, finance_customer_code)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.OnboardedAt, d.FinanceCustomerCode)
+		INSERT INTO dms_distributors (id, name, tier, region, manager, status, onboarded_at, finance_customer_code, sales_owner)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.OnboardedAt, d.FinanceCustomerCode, d.SalesOwner)
 	return d, financeCodeTaken(err)
 }
 
@@ -75,10 +75,10 @@ func (r *Repository) pgGetDistributor(ctx context.Context, id string) (models.Di
 	var onboarded *time.Time
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, name, tier, region, manager, outlets, sell_in_rate, revenue_ugx, status, onboarded_at,
-		       finance_customer_code
+		       finance_customer_code, sales_owner
 		FROM dms_distributors WHERE id = $1`, id).Scan(
 		&d.ID, &d.Name, &d.Tier, &d.Region, &d.Manager, &d.Outlets, &d.SellInRate, &d.RevenueUGX, &d.Status, &onboarded,
-		&d.FinanceCustomerCode)
+		&d.FinanceCustomerCode, &d.SalesOwner)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return d, ErrNotFound

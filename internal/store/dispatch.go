@@ -24,6 +24,11 @@ func (r *Repository) CreateDistributor(in models.DistributorInput) (models.Distr
 	if in.Tier <= 0 {
 		in.Tier = 1
 	}
+	owner, err := salesOwner(in.SalesOwner)
+	if err != nil {
+		return models.Distributor{}, err
+	}
+	in.SalesOwner = owner
 	in.Status = lower(in.Status)
 	if in.Status == "" {
 		in.Status = "active"

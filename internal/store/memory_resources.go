@@ -46,7 +46,7 @@ func (m *memoryState) createDistributor(in models.DistributorInput) (models.Dist
 	}
 	d := models.Distributor{
 		ID: fmt.Sprintf("D-%03d", len(m.distributors)+1), Name: in.Name, Tier: in.Tier, Region: in.Region,
-		Manager: in.Manager, Status: in.Status, OnboardedAt: now(), FinanceCustomerCode: in.FinanceCustomerCode,
+		Manager: in.Manager, Status: in.Status, OnboardedAt: now(), FinanceCustomerCode: in.FinanceCustomerCode, SalesOwner: in.SalesOwner,
 	}
 	m.distributors = append(m.distributors, d)
 	return d, nil

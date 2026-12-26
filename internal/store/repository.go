@@ -14,6 +14,10 @@ type Repository struct {
 	mem  *memoryState
 	// sec is built lazily by secondary(); see secondary.go.
 	sec *Secondary
+	// tax reads Finance's tax codes and product tax codes; see sales_tax.go.
+	tax TaxSource
+	// salesMem holds the settings and Finance log in memory mode.
+	salesMem salesMemory
 	// apiAudit batches dms_api_audit rows; nil in memory mode. See audit.go.
 	apiAudit *platformdb.BatchWriter
 }

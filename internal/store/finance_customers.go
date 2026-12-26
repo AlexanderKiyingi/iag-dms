@@ -23,6 +23,13 @@ func (r *Repository) PatchDistributor(id string, patch models.DistributorPatch) 
 	if patch.Name != nil && strings.TrimSpace(*patch.Name) == "" {
 		return models.Distributor{}, invalid("a distributor needs a name")
 	}
+	if patch.SalesOwner != nil {
+		owner, err := salesOwner(*patch.SalesOwner)
+		if err != nil {
+			return models.Distributor{}, err
+		}
+		patch.SalesOwner = &owner
+	}
 	if patch.Status != nil {
 		s := lower(*patch.Status)
 		patch.Status = &s
@@ -37,8 +44,8 @@ func (r *Repository) PatchDistributor(id string, patch models.DistributorPatch) 
 	}
 	patch.Apply(&d)
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE dms_distributors SET name=$2, tier=$3, region=$4, manager=$5, status=$6, finance_customer_code=$7
-		WHERE id=$1`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.FinanceCustomerCode)
+		UPDATE dms_distributors SET name=$2, tier=$3, region=$4, manager=$5, status=$6, finance_customer_code=$7, sales_owner=$8
+		WHERE id=$1`, d.ID, d.Name, d.Tier, d.Region, d.Manager, d.Status, d.FinanceCustomerCode, d.SalesOwner)
 	if err != nil {
 		return models.Distributor{}, financeCodeTaken(err)
 	}

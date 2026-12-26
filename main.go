@@ -180,6 +180,11 @@ func main() {
 		ServiceSecret:   cfg.ServiceClientSecret,
 	})
 
+	repo.SetTaxSource(financeclient.NewTax(financeClient))
+	if pool != nil {
+		go runFinanceSalesSweep(ctx, repo, eventBus)
+	}
+
 	// Object storage first, local disk as the fallback. FILE_STORAGE_DIR is a
 	// directory inside the container, so on Railway without a mounted volume it
 	// is ephemeral: uploads survive until the next redeploy and then vanish
