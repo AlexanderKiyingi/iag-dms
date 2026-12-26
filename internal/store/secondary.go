@@ -672,6 +672,21 @@ func (r *Repository) invoiceHasCollections(ctx context.Context, id string) (bool
 	return false, nil
 }
 
+// openReturns lists the ids of an invoice's returns that are not cancelled.
+func (r *Repository) openReturns(ctx context.Context, invoiceID string) ([]string, error) {
+	rets, _, err := r.secondary().returns.list(ctx, DocFilter{RefID: invoiceID, Limit: 5000})
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, ret := range rets {
+		if lower(ret.Status) != "cancelled" {
+			ids = append(ids, ret.ID)
+		}
+	}
+	return ids, nil
+}
+
 func (r *Repository) DeleteSecondaryInvoice(id string) error {
 	ctx := r.bg()
 	s := r.secondary()
@@ -681,6 +696,14 @@ func (r *Repository) DeleteSecondaryInvoice(id string) error {
 	}
 	if isConfirmedInvoice(cur.Status) {
 		return conflictf("invoice %s is confirmed; void it rather than deleting it", id)
+	}
+	// A return whose invoice is gone cannot be edited or credited any more.
+	open, err := r.openReturns(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(open) > 0 {
+		return conflictf("invoice %s has returns against it (%s); cancel those first", id, strings.Join(open, ", "))
 	}
 	if err := s.invoices.delete(ctx, id); err != nil {
 		return err
@@ -863,9 +886,35 @@ func invoicedItems(inv models.SecondaryInvoice) []string {
 	return out
 }
 
+// invoicedValue is what the invoice charged for itemID, and for how many paid
+// units. For an item the invoice does not name it is the whole invoice.
+func invoicedValue(inv models.SecondaryInvoice, itemID string) (amount, units float64) {
+	want := lower(itemID)
+	matched := false
+	for _, line := range inv.Lines {
+		if want == "" || lower(line.ItemID) != want {
+			continue
+		}
+		matched = true
+		units += line.Quantity
+		if line.AmountUGX > 0 {
+			amount += line.AmountUGX
+		} else {
+			amount += line.Quantity * line.UnitPriceUGX
+		}
+	}
+	if matched {
+		return round2(amount), units
+	}
+	return inv.AmountUGX, inv.Quantity
+}
+
 // checkReturnLimit refuses a return of a product the invoice does not name,
 // and one that, with the invoice's other returns,
 // takes back more units than the invoice sold or credits more than its value.
+// A return with no credit amount is credited here at its own product's price,
+// up to what that product, and the invoice, still have to credit: free scheme
+// units carry no value of their own.
 // Cancelled returns do not count, and cancelling one is always allowed.
 // selfID is the return being edited, "" for a new one.
 func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletReturn, inv models.SecondaryInvoice, selfID string) error {
@@ -878,7 +927,7 @@ func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletRetu
 	}
 	sold, matched := invoicedQuantity(inv, in.ItemID)
 	allUnits, _ := invoicedQuantity(inv, "")
-	var itemReturned, allReturned, credited float64
+	var itemReturned, allReturned, credited, itemCredited float64
 	var storedItem string
 	for _, o := range others {
 		if selfID != "" && o.ID == selfID {
@@ -891,6 +940,7 @@ func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletRetu
 		credited += o.CreditAmountUGX
 		if lower(o.ItemID) == lower(in.ItemID) {
 			itemReturned += o.Quantity
+			itemCredited += o.CreditAmountUGX
 		}
 	}
 	// A return stored before this rule keeps its product, so it can still be
@@ -907,6 +957,13 @@ func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletRetu
 		return conflictf("only %.2f left to return on invoice %s; cannot return %.2f", left, inv.ID, in.Quantity)
 	}
 	creditLeft := math.Max(0, round2(inv.AmountUGX-credited))
+	if value, units := invoicedValue(inv, in.ItemID); in.CreditAmountUGX <= 0 && units > 0 {
+		credit := math.Min(value/units*in.Quantity, creditLeft)
+		if matched {
+			credit = math.Min(credit, value-itemCredited)
+		}
+		in.CreditAmountUGX = math.Max(0, round2(credit))
+	}
 	if in.CreditAmountUGX > creditLeft+0.009 {
 		return conflictf("invoice %s has %.2f left to credit; cannot credit %.2f", inv.ID, creditLeft, in.CreditAmountUGX)
 	}
@@ -929,20 +986,21 @@ func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn
 	}
 	if in.InvoiceID != "" {
 		inv, err := r.secondary().invoices.get(ctx, in.InvoiceID)
-		if err != nil {
+		// Cancelling a saved return works even when its invoice is gone.
+		orphan := errors.Is(err, ErrNotFound) && selfID != "" && in.Status == "cancelled"
+		if err != nil && !orphan {
 			return missingRef(err, "invoice %q not found", in.InvoiceID)
 		}
-		if in.OutletID == "" {
-			in.OutletID = inv.OutletID
-		}
-		if in.VanLoadID == "" {
-			in.VanLoadID = inv.VanLoadID
-		}
-		if in.CreditAmountUGX <= 0 && inv.Quantity > 0 {
-			in.CreditAmountUGX = round2(inv.AmountUGX / inv.Quantity * in.Quantity)
-		}
-		if err := r.checkReturnLimit(ctx, in, inv, selfID); err != nil {
-			return err
+		if !orphan {
+			if in.OutletID == "" {
+				in.OutletID = inv.OutletID
+			}
+			if in.VanLoadID == "" {
+				in.VanLoadID = inv.VanLoadID
+			}
+			if err := r.checkReturnLimit(ctx, in, inv, selfID); err != nil {
+				return err
+			}
 		}
 	}
 	if in.OutletID == "" {
