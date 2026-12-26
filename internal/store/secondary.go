@@ -819,7 +819,70 @@ func (r *Repository) ListOutletReturns(f DocFilter) ([]models.OutletReturn, int,
 	return r.secondary().returns.list(r.bg(), f)
 }
 
-func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn) error {
+// invoicedQuantity is how many units of itemID the invoice delivered, free
+// scheme units included. An item the invoice does not name by the same code
+// gets the whole invoice's units, so the total still caps it.
+func invoicedQuantity(inv models.SecondaryInvoice, itemID string) (qty float64, matched bool) {
+	want := lower(itemID)
+	if len(inv.Lines) == 0 {
+		return inv.Quantity, want != "" && lower(inv.ItemID) == want
+	}
+	var total, item float64
+	for _, line := range inv.Lines {
+		units := line.Quantity + line.RewardQty
+		total += units
+		if want != "" && lower(line.ItemID) == want {
+			item += units
+			matched = true
+		}
+	}
+	if matched {
+		return round2(item), true
+	}
+	return round2(total), false
+}
+
+// checkReturnLimit refuses a return that, with the invoice's other returns,
+// takes back more units than the invoice sold or credits more than its value.
+// Cancelled returns do not count, and cancelling one is always allowed.
+// selfID is the return being edited, "" for a new one.
+func (r *Repository) checkReturnLimit(ctx context.Context, in *models.OutletReturn, inv models.SecondaryInvoice, selfID string) error {
+	if in.Status == "cancelled" {
+		return nil
+	}
+	others, _, err := r.secondary().returns.list(ctx, DocFilter{RefID: inv.ID, Limit: 5000})
+	if err != nil {
+		return err
+	}
+	sold, matched := invoicedQuantity(inv, in.ItemID)
+	allUnits, _ := invoicedQuantity(inv, "")
+	var itemReturned, allReturned, credited float64
+	for _, o := range others {
+		if o.ID == selfID || o.InvoiceID != inv.ID || lower(o.Status) == "cancelled" {
+			continue
+		}
+		allReturned += o.Quantity
+		credited += o.CreditAmountUGX
+		if lower(o.ItemID) == lower(in.ItemID) {
+			itemReturned += o.Quantity
+		}
+	}
+	left := round2(allUnits - allReturned)
+	if matched {
+		left = math.Min(left, round2(sold-itemReturned))
+	}
+	left = math.Max(0, left)
+	if in.Quantity > left+0.009 {
+		return conflictf("only %.2f left to return on invoice %s; cannot return %.2f", left, inv.ID, in.Quantity)
+	}
+	creditLeft := math.Max(0, round2(inv.AmountUGX-credited))
+	if in.CreditAmountUGX > creditLeft+0.009 {
+		return conflictf("invoice %s has %.2f left to credit; cannot credit %.2f", inv.ID, creditLeft, in.CreditAmountUGX)
+	}
+	return nil
+}
+
+func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn, selfID string) error {
 	in.Status = lower(in.Status)
 	if in.Status == "" {
 		in.Status = "received"
@@ -847,6 +910,9 @@ func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn
 		if in.CreditAmountUGX <= 0 && inv.Quantity > 0 {
 			in.CreditAmountUGX = round2(inv.AmountUGX / inv.Quantity * in.Quantity)
 		}
+		if err := r.checkReturnLimit(ctx, in, inv, selfID); err != nil {
+			return err
+		}
 	}
 	if in.OutletID == "" {
 		return invalid("a return needs an outlet")
@@ -860,7 +926,7 @@ func (r *Repository) validateReturn(ctx context.Context, in *models.OutletReturn
 func (r *Repository) CreateOutletReturn(in models.OutletReturn) (models.OutletReturn, error) {
 	ctx := r.bg()
 	s := r.secondary()
-	if err := r.validateReturn(ctx, &in); err != nil {
+	if err := r.validateReturn(ctx, &in, ""); err != nil {
 		return models.OutletReturn{}, err
 	}
 	id, err := s.returns.nextID(ctx, r, "RET")
@@ -889,7 +955,7 @@ func (r *Repository) UpdateOutletReturn(id string, in models.OutletReturn) (mode
 		(round2(in.Quantity) != round2(cur.Quantity) || (in.CreditAmountUGX > 0 && round2(in.CreditAmountUGX) != round2(cur.CreditAmountUGX))) {
 		return cur, conflictf("return %s is credited; cancel it and raise a new one rather than editing it", id)
 	}
-	if err := r.validateReturn(ctx, &in); err != nil {
+	if err := r.validateReturn(ctx, &in, id); err != nil {
 		return cur, err
 	}
 	in.ID, in.CreatedAt, in.UpdatedAt = cur.ID, cur.CreatedAt, now()
