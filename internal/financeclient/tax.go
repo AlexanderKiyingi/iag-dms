@@ -106,7 +106,7 @@ func (t *Tax) ProductTaxCodes(ctx context.Context, products []string) (map[strin
 		var page struct {
 			Items []struct {
 				Code    string `json:"code"`
-				TaxCode string `json:"taxCode"`
+				TaxCode string `json:"tax_code"`
 			} `json:"items"`
 		}
 		if !t.client.Enabled() {

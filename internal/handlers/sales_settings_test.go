@@ -45,7 +45,7 @@ func salesDesk(t *testing.T) (*API, *memOutbox) {
 		case "/v1/tax-codes":
 			_, _ = w.Write([]byte(`{"taxCodes":[{"code":"STD18","name":"Standard","rate":"0.18","active":true}]}`))
 		case "/v1/stock-items":
-			_, _ = w.Write([]byte(`{"items":[{"code":"SKU-1","taxCode":"STD18"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"code":"SKU-1","tax_code":"STD18"}]}`))
 		case "/v1/ar/receiving-accounts":
 			_, _ = w.Write([]byte(`{"items":[{"code":"MOMO","name":"Mobile money"}]}`))
 		case "/v1/ar/distribution-sales":
