@@ -32,7 +32,7 @@ func TestTaxFromFinance(t *testing.T) {
 			if got := strings.Join(r.URL.Query()["codes"], ","); got != "sku-1,sku-9" {
 				t.Errorf("asked for %q", got)
 			}
-			_, _ = w.Write([]byte(`{"items":[{"code":"SKU-1","taxCode":"STD18"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"code":"SKU-1","tax_code":"STD18"}]}`))
 		}
 	}))
 	defer srv.Close()
