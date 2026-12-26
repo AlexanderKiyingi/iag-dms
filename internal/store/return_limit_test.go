@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/iag/dms/backend/internal/models"
@@ -100,4 +101,33 @@ func TestReturnCreditCannotExceedInvoiceValue(t *testing.T) {
 	in.CreditAmountUGX = 5_001
 	_, err = r.CreateOutletReturn(in)
 	wantConflict(t, "second credit past the value", err)
+}
+
+func TestReturnMustNameAnInvoicedProduct(t *testing.T) {
+	r, inv := returnLimitRepo(t)
+	_, err := r.CreateOutletReturn(ret(inv, "Fuel", 1))
+	wantConflict(t, "a product not on the invoice", err)
+	if msg := err.Error(); !strings.Contains(msg, "Fuel is not on invoice") || !strings.Contains(msg, "SKU-1, SKU-2") {
+		t.Fatalf("the refusal should name the product and what was invoiced: %s", msg)
+	}
+	if _, err = r.CreateOutletReturn(ret(inv, " sku-1 ", 1)); err != nil {
+		t.Fatalf("case and spaces should not matter: %v", err)
+	}
+	if _, err = r.CreateOutletReturn(ret(inv, "", 1)); err != nil {
+		t.Fatalf("a return with no product is still capped by the total only: %v", err)
+	}
+
+	// One stored before the rule can be credited, but not renamed to another stranger.
+	old := ret(inv, "Coffee 500g", 1)
+	old.ID, old.OutletID, old.Status = "RET-OLD", inv.OutletID, "received"
+	if err := r.secondary().returns.insert(r.bg(), old); err != nil {
+		t.Fatal(err)
+	}
+	old.ItemID = "Tea"
+	_, err = r.UpdateOutletReturn(old.ID, old)
+	wantConflict(t, "rename to another product", err)
+	old.ItemID, old.Status = "Coffee 500g", "credited"
+	if _, err = r.UpdateOutletReturn(old.ID, old); err != nil {
+		t.Fatalf("crediting an older return: %v", err)
+	}
 }
