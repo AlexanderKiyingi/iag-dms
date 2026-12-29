@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,6 +113,115 @@ func (m *memoryState) listAttachments(app, ownerType, ownerID string) []models.A
 			continue
 		}
 		out = append(out, a)
+	}
+	return out
+}
+
+// Owner ids that mean "no saved record holds this file". A file uploaded while a
+// form is open waits under "pending-…"; one taken off a record keeps the
+// record's id behind "removed-", so where it came from is not lost.
+const (
+	pendingOwnerPrefix = "pending-"
+	removedOwnerPrefix = "removed-"
+)
+
+// LinkAttachments ties files to a saved record and lets go of others, then
+// returns the record's files, oldest first. It is one transaction: either every
+// named file is tied or nothing changes.
+//
+// Only files of the given app count, and only files no other record holds can be
+// tied (ErrConflict otherwise), so one record cannot take another's file. No
+// file is deleted. Removing one the record does not hold is not an error: it is
+// already what the caller asked for.
+func (r *Repository) LinkAttachments(app, ownerType, ownerID string, add, remove []string) ([]models.Attachment, error) {
+	if app == "" || ownerType == "" || ownerID == "" {
+		return nil, ErrInvalidInput
+	}
+	add, remove = uniqueIDs(add), uniqueIDs(remove)
+	if r.pool != nil {
+		return r.pgLinkAttachments(r.bg(), app, ownerType, ownerID, add, remove)
+	}
+	return r.mem.linkAttachments(app, ownerType, ownerID, add, remove)
+}
+
+func (r *Repository) pgLinkAttachments(ctx context.Context, app, ownerType, ownerID string, add, remove []string) ([]models.Attachment, error) {
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if len(remove) > 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE dms_attachments SET owner_id = $5 || owner_id
+				WHERE app=$1 AND owner_type=$2 AND owner_id=$3 AND id = ANY($4)`,
+				app, ownerType, ownerID, remove, removedOwnerPrefix); err != nil {
+				return err
+			}
+		}
+		if len(add) == 0 {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE dms_attachments SET owner_type=$2, owner_id=$3
+			WHERE app=$1 AND id = ANY($4)
+			  AND (owner_id = '' OR starts_with(owner_id, $5) OR starts_with(owner_id, $6)
+			       OR (owner_type=$2 AND owner_id=$3))`,
+			app, ownerType, ownerID, add, pendingOwnerPrefix, removedOwnerPrefix)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != int64(len(add)) {
+			return ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	items, err := r.pgListAttachments(ctx, app, ownerType, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(items)
+	return items, nil
+}
+
+func (m *memoryState) linkAttachments(app, ownerType, ownerID string, add, remove []string) ([]models.Attachment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := slices.Clone(m.attachments)
+	tied := 0
+	for i := range next {
+		a := &next[i]
+		if a.App != app {
+			continue
+		}
+		held := a.OwnerType == ownerType && a.OwnerID == ownerID
+		if held && slices.Contains(remove, a.ID) {
+			a.OwnerID, held = removedOwnerPrefix+a.OwnerID, false
+		}
+		free := a.OwnerID == "" || strings.HasPrefix(a.OwnerID, pendingOwnerPrefix) || strings.HasPrefix(a.OwnerID, removedOwnerPrefix)
+		if slices.Contains(add, a.ID) && (held || free) {
+			a.OwnerType, a.OwnerID = ownerType, ownerID
+			tied++
+		}
+	}
+	if tied != len(add) {
+		return nil, ErrConflict
+	}
+	m.attachments = next
+	var out []models.Attachment
+	for _, a := range next {
+		if a.App == app && a.OwnerType == ownerType && a.OwnerID == ownerID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// uniqueIDs drops blanks and repeats, keeping order.
+func uniqueIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
 	}
 	return out
 }
