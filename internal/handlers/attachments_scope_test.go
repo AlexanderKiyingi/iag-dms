@@ -129,3 +129,33 @@ func TestScopedCallerMustNameTheApp(t *testing.T) {
 		t.Fatalf("list with a junk X-IAG-App = %d, want 400", w.Code)
 	}
 }
+
+// A file uploaded while a form was open belongs to the record once it is saved,
+// and only within the app that uploaded it.
+func TestLinkAttachmentsToASavedRecord(t *testing.T) {
+	api := attachAPI(t)
+	file := upload(t, api, "iag-fleet")
+	link := func(perms []string, app, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/attachments/link", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		return attachCall(api, req, perms, app, "", (*API).LinkAttachments)
+	}
+	body := `{"ownerType":"fleet:vehicles","ownerId":"V-1","add":["` + file.ID + `"]}`
+
+	if w := link(staffPerms, "", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("no app = %d, want 400", w.Code)
+	}
+	if w := link([]string{"dms.view_overview"}, "iag-hr", body); w.Code != http.StatusConflict {
+		t.Fatalf("another app's file = %d, want 409", w.Code)
+	}
+	if w := link(staffPerms, "iag-fleet", `{"ownerType":"fleet:vehicles","add":["x"]}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("no record = %d, want 400", w.Code)
+	}
+	if got := listed(t, link(staffPerms, "iag-fleet", body)); len(got) != 1 || got[0].OwnerID != "V-1" || got[0].URL == "" {
+		t.Fatalf("linked = %+v", got)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/attachments?ownerType=fleet:vehicles&ownerId=V-1", nil)
+	if got := listed(t, attachCall(api, req, staffPerms, "iag-fleet", "", (*API).ListAttachments)); len(got) != 1 {
+		t.Fatalf("record's files = %+v, want 1", got)
+	}
+}

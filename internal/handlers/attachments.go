@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path"
@@ -154,6 +156,59 @@ func (h *API) ListAttachments(c *gin.Context) {
 	for i := range items {
 		items[i].URL = h.attachmentURL(items[i].ID)
 	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
+}
+
+// maxLinkIDs bounds one link request; a form holds a handful of files.
+const maxLinkIDs = 200
+
+type linkAttachmentsInput struct {
+	OwnerType string   `json:"ownerType"`
+	OwnerID   string   `json:"ownerId"`
+	Add       []string `json:"add"`
+	Remove    []string `json:"remove"`
+}
+
+// LinkAttachments ties uploaded files to the record that was saved with them,
+// and lets go of the ones taken off it. A form uploads before its record exists,
+// and most services keep no list of files, so without this the saved record had
+// no way back to them. It answers with the record's files as they now stand.
+//
+// Every caller, the full view included, works on the files of the app it names.
+func (h *API) LinkAttachments(c *gin.Context) {
+	app := callerApp(c)
+	if app == "" {
+		badRequest(c, "send the X-IAG-App header naming the app these files belong to")
+		return
+	}
+	var in linkAttachmentsInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "invalid body")
+		return
+	}
+	in.OwnerType, in.OwnerID = strings.TrimSpace(in.OwnerType), strings.TrimSpace(in.OwnerID)
+	if in.OwnerType == "" || in.OwnerID == "" {
+		badRequest(c, "ownerType and ownerId are required")
+		return
+	}
+	if len(in.Add)+len(in.Remove) > maxLinkIDs {
+		badRequest(c, "too many files in one request")
+		return
+	}
+	items, err := h.Repo.LinkAttachments(app, in.OwnerType, in.OwnerID, in.Add, in.Remove)
+	if errors.Is(err, store.ErrConflict) {
+		conflict(c, "a file is missing or already belongs to another record")
+		return
+	}
+	if err != nil {
+		writeStoreErr(c, err, "could not attach the files")
+		return
+	}
+	for i := range items {
+		items[i].URL = h.attachmentURL(items[i].ID)
+	}
+	h.recordAudit(c, "LinkAttachments", store.AuditDetail(in.OwnerType, in.OwnerID,
+		fmt.Sprintf("files attached: %s; taken off: %s", strings.Join(in.Add, ", "), strings.Join(in.Remove, ", "))))
 	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
 }
 

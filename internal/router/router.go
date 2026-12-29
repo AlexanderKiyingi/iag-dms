@@ -235,6 +235,7 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	attach := auth.RequireAnyPerm("dms.view_overview", models.PermAttachments)
 	v1.POST("/attachments", attach, api.UploadAttachment)
 	v1.GET("/attachments", attach, api.ListAttachments)
+	v1.POST("/attachments/link", attach, api.LinkAttachments)
 	v1.GET("/attachments/:id/download", attach, api.DownloadAttachment)
 
 	v1.GET("/kpi/board", auth.RequirePerm("dms.insights.read"), api.KPIBoard)
