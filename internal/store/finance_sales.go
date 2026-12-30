@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/iag/dms/backend/internal/models"
@@ -115,6 +116,16 @@ func returnTax(inv models.SecondaryInvoice, ret models.OutletReturn) float64 {
 		return 0
 	}
 	return round2(math.Min(ret.CreditAmountUGX, ret.CreditAmountUGX*tax/total))
+}
+
+// unplacedPayment is the method of a payment nobody has chosen an account for.
+func unplacedPayment(s models.FinanceSaleState) string {
+	for _, p := range s.Payments {
+		if p.CashAccount == "" {
+			return p.Method
+		}
+	}
+	return ""
 }
 
 func dateOnly(v string) string {
@@ -245,7 +256,18 @@ func (r *Repository) syncSale(ctx context.Context, set models.SalesSettings, inv
 	state := financeSaleState(set, inv, customer, cols, rets)
 	digest := saleDigest(state)
 	if digest == last.Digest {
-		return false, nil
+		// Nothing new to tell; a change that was waiting has been undone.
+		next := last
+		next.Status, next.Reason = FinanceSent, ""
+		return false, r.saveFinanceSale(ctx, last, next)
+	}
+	// Which account money went into is the admins' choice, never a default. What
+	// Finance already holds stays as it is until they make it.
+	if method := unplacedPayment(state); method != "" {
+		next := last
+		next.InvoiceID, next.Status = inv.ID, FinanceWaiting
+		next.Reason = "choose in Sales settings which Finance account " + strings.ReplaceAll(method, "_", " ") + " payments go into"
+		return false, r.saveFinanceSale(ctx, last, next)
 	}
 	at := now()
 	// Finer than now(), which keeps whole seconds: two changes made in the same
