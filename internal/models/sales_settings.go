@@ -26,7 +26,8 @@ type SalesSettings struct {
 	// DefaultSalesOwner applies to a distributor that does not say.
 	DefaultSalesOwner string `json:"defaultSalesOwner"`
 	// PaymentAccounts is the Finance cash or bank account (code or name) each
-	// payment method is received into. A method left out uses Finance's default.
+	// payment method is received into. Sales paid by a
+	// method left out wait until one is chosen.
 	PaymentAccounts map[string]string `json:"paymentAccounts"`
 
 	UpdatedBy string     `json:"updatedBy,omitempty"`

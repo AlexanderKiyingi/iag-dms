@@ -67,7 +67,7 @@ func salesDesk(t *testing.T) (*API, *memOutbox) {
 	return &API{Repo: repo, Finance: fin, Events: bus}, box
 }
 
-const allOn = `{"taxFromFinance":true,"pricesIncludeTax":true,"sendToFinance":true,"financeFrom":"2026-12-01","defaultSalesOwner":"own"}`
+const allOn = `{"taxFromFinance":true,"pricesIncludeTax":true,"sendToFinance":true,"financeFrom":"2026-12-01","defaultSalesOwner":"own","paymentAccounts":{"cash":"MOMO"}}`
 
 func TestSalesSettingsNeedTheEventBus(t *testing.T) {
 	api, _ := salesDesk(t)

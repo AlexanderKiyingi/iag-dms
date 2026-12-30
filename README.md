@@ -92,6 +92,6 @@ Nothing about tax or accounting is fixed in the code. An admin chooses it on the
 
 - **Tax** (`taxFromFinance`): each line takes the product's tax code and rate from Finance, or `defaultTaxCode` for a product without one. `pricesIncludeTax` says whether the price already holds the tax. Tax sent by a caller is ignored. If Finance can't be reached a new invoice is refused with 503 rather than issued untaxed. An issued invoice keeps the tax it was issued with. `POST /v1/secondary-invoices/tax-preview` works it out without saving.
 - **Sales to Finance** (`sendToFinance`, from `financeFrom`): only IAG's own sales go. An outlet with a `financeCustomerCode` is IAG's own customer; otherwise its distributor's `salesOwner` decides (`own`, `independent`, or empty for `defaultSalesOwner`). A sale that can't go yet is listed as waiting, with the reason.
-- `paymentAccounts` maps each payment method to a Finance bank or cash account.
+- `paymentAccounts` maps each payment method to a Finance bank or cash account. A sale with a payment by a method left out waits, with the reason, until an admin chooses one; no account is assumed.
 
 Each change to a sale sends `distribution.sale.changed` with the **whole sale as it stands** (invoice, payments, credited returns, void) and a growing `revision`; Finance books the difference. A sweep every 5 minutes sends anything missed. Needs `FINANCE_URL`, `SERVICE_CLIENT_SECRET` and `EVENT_BUS_ENABLED=true`, and a Finance version that serves `/v1/ar/distribution-sales`.

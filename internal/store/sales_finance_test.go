@@ -279,3 +279,60 @@ func TestOldAndUnconfirmedSalesStayOut(t *testing.T) {
 		t.Fatalf("sent %d %v", n, err)
 	}
 }
+
+// Money is never put in an account nobody chose: the sale waits and says why.
+func TestAPaymentWaitsForItsAccount(t *testing.T) {
+	ctx := context.Background()
+	r, shop, _ := deskRepo(t)
+	financeOn(t, r, models.SalesOwn)
+	code := "CUST-9"
+	if _, err := r.PatchDistributor(shop.DistributorID, models.DistributorPatch{FinanceCustomerCode: &code}); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := r.CreateSecondaryInvoice(shopSale(shop.ID, lines(twoLines)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := &outboxSpy{}
+	sweep := func(sent int, status string) models.FinanceSale {
+		t.Helper()
+		n, err := r.SyncFinanceSales(ctx, box.send)
+		got, _ := r.FinanceSales(ctx)
+		if err != nil || n != sent || got[inv.ID].Status != status {
+			t.Fatalf("sent %d %v, %+v", n, err, got[inv.ID])
+		}
+		return got[inv.ID]
+	}
+	sweep(1, FinanceSent)
+	pay := func() models.Collection {
+		t.Helper()
+		col, err := r.CreateCollection(models.Collection{Date: "2026-12-27", InvoiceID: inv.ID, AmountUGX: 6_000, Method: "bank transfer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return col
+	}
+	col := pay()
+	if got := sweep(0, FinanceWaiting); got.Reason != "choose in Sales settings which Finance account bank transfer payments go into" || got.CustomerCode != code || got.SentAt == nil {
+		t.Fatalf("%+v", got)
+	}
+	// Undoing the payment leaves nothing to wait for.
+	col.Status = "void"
+	if _, err := r.UpdateCollection(col.ID, col); err != nil {
+		t.Fatal(err)
+	}
+	if got := sweep(0, FinanceSent); got.Reason != "" {
+		t.Fatalf("%+v", got)
+	}
+	pay()
+	sweep(0, FinanceWaiting)
+	set, _ := r.SalesSettings(ctx)
+	set.PaymentAccounts["bank_transfer"] = "1030"
+	if _, err := r.SaveSalesSettings(ctx, set, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	sweep(1, FinanceSent)
+	if p := box.sent[len(box.sent)-1].Payments; len(p) != 1 || p[0].CashAccount != "1030" {
+		t.Fatalf("%+v", p)
+	}
+}
