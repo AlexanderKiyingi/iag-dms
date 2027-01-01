@@ -741,6 +741,23 @@ type Attachment struct {
 	URL         string    `json:"url"`
 	UploadedBy  string    `json:"uploadedBy,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
+	// FolderID is the folder the file sits in ("" = none); FolderName is for
+	// display, ids are never shown.
+	FolderID   string `json:"folderId"`
+	FolderName string `json:"folderName"`
+}
+
+// Folder is a named place for files, private to the app that made it.
+type Folder struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	ParentID    string    `json:"parentId"`
+	ParentName  string    `json:"parentName"`
+	Description string    `json:"description"`
+	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+	FileCount   int       `json:"fileCount"`
+	FolderCount int       `json:"folderCount"`
 }
 
 type SearchResult struct {

@@ -78,6 +78,18 @@ func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Att
 		badRequest(c, "send the X-IAG-App header naming the app this file belongs to")
 		return models.Attachment{}, false
 	}
+	folderID := strings.TrimSpace(c.DefaultPostForm("folderId", c.Query("folderId")))
+	if folderID != "" {
+		exists, err := h.Repo.FolderExists(app, folderID)
+		if err != nil {
+			writeStoreErr(c, err, "could not check the folder")
+			return models.Attachment{}, false
+		}
+		if !exists {
+			badRequest(c, "that folder does not exist")
+			return models.Attachment{}, false
+		}
+	}
 	if h.Storage == nil {
 		apierrService(c, "attachment storage is not configured")
 		return models.Attachment{}, false
@@ -119,6 +131,7 @@ func (h *API) storeUpload(c *gin.Context, ownerType, ownerID string) (models.Att
 		Size:        size,
 		StorageKey:  key,
 		UploadedBy:  auth.ActorName(c),
+		FolderID:    folderID,
 	})
 	if err != nil {
 		if derr := h.Storage.Delete(key); derr != nil {
@@ -148,7 +161,7 @@ func (h *API) ListAttachments(c *gin.Context) {
 	if !ok {
 		return
 	}
-	items, err := h.Repo.ListAttachments(app, c.Query("ownerType"), c.Query("ownerId"))
+	items, err := h.Repo.ListAttachmentsIn(app, c.Query("ownerType"), c.Query("ownerId"), strings.TrimSpace(c.Query("folderId")))
 	if err != nil {
 		writeStoreErr(c, err, loadFailed)
 		return
@@ -157,6 +170,31 @@ func (h *API) ListAttachments(c *gin.Context) {
 		items[i].URL = h.attachmentURL(items[i].ID)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "data": items})
+}
+
+// MoveAttachment puts a file of the caller's app in one of its folders, or in
+// none when folderId is "".
+func (h *API) MoveAttachment(c *gin.Context) {
+	app := callerApp(c)
+	if app == "" {
+		badRequest(c, "send the X-IAG-App header naming the app these files belong to")
+		return
+	}
+	var in struct {
+		FolderID *string `json:"folderId"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.FolderID == nil {
+		badRequest(c, "folderId is required (empty to take the file out of its folder)")
+		return
+	}
+	a, err := h.Repo.MoveAttachment(app, c.Param("id"), strings.TrimSpace(*in.FolderID))
+	if err != nil {
+		writeStoreErr(c, err, "could not move the file")
+		return
+	}
+	a.URL = h.attachmentURL(a.ID)
+	h.recordAudit(c, "MoveAttachment", store.AuditDetail("attachment", a.ID, "moved to folder "+a.FolderName))
+	c.JSON(http.StatusOK, a)
 }
 
 // maxLinkIDs bounds one link request; a form holds a handful of files.

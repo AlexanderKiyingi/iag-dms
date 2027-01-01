@@ -237,6 +237,11 @@ func registerDomainRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/attachments", attach, api.ListAttachments)
 	v1.POST("/attachments/link", attach, api.LinkAttachments)
 	v1.GET("/attachments/:id/download", attach, api.DownloadAttachment)
+	v1.PATCH("/attachments/:id", attach, api.MoveAttachment)
+	v1.GET("/folders", attach, api.ListFolders)
+	v1.POST("/folders", attach, api.CreateFolder)
+	v1.PATCH("/folders/:id", attach, api.UpdateFolder)
+	v1.DELETE("/folders/:id", attach, api.DeleteFolder)
 
 	v1.GET("/kpi/board", auth.RequirePerm("dms.insights.read"), api.KPIBoard)
 	v1.GET("/analytics/summary", auth.RequirePerm("dms.insights.read"), api.Analytics)
