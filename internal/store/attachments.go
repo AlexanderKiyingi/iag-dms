@@ -46,34 +46,48 @@ func (r *Repository) pgCreateAttachment(ctx context.Context, a models.Attachment
 	}
 	a.CreatedAt = now()
 	_, err := r.pool.Exec(ctx, `
-		INSERT INTO dms_attachments (id, owner_type, owner_id, app, filename, content_type, size_bytes, storage_key, uploaded_by, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		a.ID, a.OwnerType, a.OwnerID, a.App, a.Filename, a.ContentType, a.Size, a.StorageKey, a.UploadedBy, a.CreatedAt)
+		INSERT INTO dms_attachments (id, owner_type, owner_id, app, filename, content_type, size_bytes, storage_key, uploaded_by, created_at, folder_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''))`,
+		a.ID, a.OwnerType, a.OwnerID, a.App, a.Filename, a.ContentType, a.Size, a.StorageKey, a.UploadedBy, a.CreatedAt, a.FolderID)
 	return a, err
 }
 
 func (r *Repository) pgGetAttachment(ctx context.Context, id string) (models.Attachment, error) {
 	var a models.Attachment
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, owner_type, owner_id, app, filename, content_type, size_bytes, storage_key, uploaded_by, created_at
-		FROM dms_attachments WHERE id=$1`, id).
-		Scan(&a.ID, &a.OwnerType, &a.OwnerID, &a.App, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey, &a.UploadedBy, &a.CreatedAt)
+		SELECT `+attachmentCols+`
+		FROM dms_attachments a LEFT JOIN dms_folders f ON f.id = a.folder_id WHERE a.id=$1`, id).
+		Scan(attachmentDest(&a)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
 	return a, err
 }
 
+const attachmentCols = `a.id, a.owner_type, a.owner_id, a.app, a.filename, a.content_type, a.size_bytes, a.storage_key,
+	a.uploaded_by, a.created_at, COALESCE(a.folder_id,''), COALESCE(f.name,'')`
+
+func attachmentDest(a *models.Attachment) []any {
+	return []any{&a.ID, &a.OwnerType, &a.OwnerID, &a.App, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey,
+		&a.UploadedBy, &a.CreatedAt, &a.FolderID, &a.FolderName}
+}
+
 func (r *Repository) pgListAttachments(ctx context.Context, app, ownerType, ownerID string) ([]models.Attachment, error) {
+	return r.pgListAttachmentsIn(ctx, app, ownerType, ownerID, "")
+}
+
+// pgListAttachmentsIn also filters by folder: "" = any, "none" = in no folder.
+func (r *Repository) pgListAttachmentsIn(ctx context.Context, app, ownerType, ownerID, folder string) ([]models.Attachment, error) {
 	return queryAll(ctx, r.pool, func(row pgx.CollectableRow) (models.Attachment, error) {
 		var a models.Attachment
-		err := row.Scan(&a.ID, &a.OwnerType, &a.OwnerID, &a.App, &a.Filename, &a.ContentType, &a.Size, &a.StorageKey, &a.UploadedBy, &a.CreatedAt)
+		err := row.Scan(attachmentDest(&a)...)
 		return a, err
 	}, `
-		SELECT id, owner_type, owner_id, app, filename, content_type, size_bytes, storage_key, uploaded_by, created_at
-		FROM dms_attachments
-		WHERE ($1='' OR app=$1) AND ($2='' OR owner_type=$2) AND ($3='' OR owner_id=$3)
-		ORDER BY created_at DESC`, app, ownerType, ownerID)
+		SELECT `+attachmentCols+`
+		FROM dms_attachments a LEFT JOIN dms_folders f ON f.id = a.folder_id
+		WHERE ($1='' OR a.app=$1) AND ($2='' OR a.owner_type=$2) AND ($3='' OR a.owner_id=$3)
+		  AND ($4='' OR ($4='none' AND a.folder_id IS NULL) OR a.folder_id=$4)
+		ORDER BY a.created_at DESC`, app, ownerType, ownerID, folder)
 }
 
 func (m *memoryState) createAttachment(a models.Attachment) (models.Attachment, error) {
